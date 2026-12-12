@@ -22,8 +22,8 @@ Environment: Native Windows + WSL2 Ubuntu (Zero Docker) | GPU: NVIDIA GeForce RT
 - **Live Hardhat Node (`8545`):** Deployed `TruthLedgerRegistry` (`0x5FbDB2315678afecb367f032d93F642f64180aa3`), mined real `registerFingerprint` tx (`0x61222df...`, Block 2), verified `EXISTS: true` on-chain.
 - **Live FastAPI AI (`8000`) & RAG (`8100`) HTTP:** Authenticated multipart image upload returned `200 FAKE cuda:0 0.9995`; RAG query returned `200 True 3` citations (`9` docs / `79` chunks indexed).
 - **Live Mailpit (`1025`/`8025`):** Sent SMTP message and verified `MAILPIT_MESSAGES: 1` via HTTP API.
+- **Live n8n Workflow Execution (`5678`):** Installed `n8n 2.50.9` on `D:\TruthLedgerData\n8n_runtime`, imported & published all 3 TruthLedger workflows, and verified live webhook execution (`POST /webhook/truthledger/suspicious-media-alert` -> `200 {"ok":true,"alertCreated":true,"eventId":"n8n-live-1"}`).
 - **Compiled Production Servers:** `backend/dist/server.js` (`GET /api/openapi.json` -> `200`, `/api/docs/` -> `200`) and `frontend/dist` Vite preview (`200`).
 
 ## 3. Blocked Tests Awaiting External Prerequisite
 - **PostgreSQL Database Integration Suite (`backend/tests/api-integration.test.ts` — 12 DB-backed tests + `mcp-server/src/client-demo.ts`):** **BLOCKED** pending local PostgreSQL 18 credentials in `.env` (`DATABASE_URL` currently has `YOUR_POSTGRES_PASSWORD`) so `prisma migrate dev` and `prisma db seed` can populate the `truthledger` database.
-- **n8n Live Execution Test:** Pending completion of `n8n` package install in `D:\TruthLedgerData\n8n_runtime`.

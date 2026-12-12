@@ -1,4 +1,5 @@
 {
+  "id": "tl-workflow-c-001",
   "name": "TruthLedger - Workflow C: Daily System Summary",
   "active": true,
   "nodes": [
@@ -36,16 +37,26 @@
     },
     {
       "parameters": {
-        "fromEmail": "noreply@truthledger.local",
-        "toEmail": "admin@truthledger.local",
-        "subject": "TruthLedger Daily Operational Summary",
-        "emailFormat": "text",
-        "text": "=TruthLedger 24h Summary ({{ $json.generatedAt }})\nAnalyses (24h): {{ $json.summary.analysesLast24h }}\nFlagged FAKE (24h): {{ $json.summary.flaggedFakeLast24h }}\nUncertain (24h): {{ $json.summary.uncertainLast24h }}\nFailed (24h): {{ $json.summary.failedAnalysesLast24h }}\nTotal Media Stored: {{ $json.summary.totalMediaStored }}"
+        "method": "POST",
+        "url": "http://127.0.0.1:5000/api/v1/integrations/n8n/webhook",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Webhook-Secret",
+              "value": "={{ $env.N8N_WEBHOOK_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ eventId: 'daily-' + $json.generatedAt, workflowName: 'daily-summary', action: 'daily-summary', message: 'Daily Summary: ' + $json.summary.analysesLast24h + ' analyses in 24h', metadata: $json.summary }) }}",
+        "options": { "timeout": 10000 }
       },
-      "id": "tl-wf-c-email",
-      "name": "Email Admin Summary",
-      "type": "n8n-nodes-base.emailSend",
-      "typeVersion": 2.1,
+      "id": "tl-wf-c-dispatch",
+      "name": "Dispatch Daily Admin Summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
       "position": [720, 300]
     }
   ],
@@ -54,7 +65,7 @@
       "main": [[{ "node": "Fetch Authorized Stats", "type": "main", "index": 0 }]]
     },
     "Fetch Authorized Stats": {
-      "main": [[{ "node": "Email Admin Summary", "type": "main", "index": 0 }]]
+      "main": [[{ "node": "Dispatch Daily Admin Summary", "type": "main", "index": 0 }]]
     }
   },
   "settings": { "executionOrder": "v1" }
