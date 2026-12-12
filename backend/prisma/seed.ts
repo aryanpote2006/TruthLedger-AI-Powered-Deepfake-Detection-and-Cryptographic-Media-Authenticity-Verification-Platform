@@ -1,5 +1,9 @@
+import path from "path";
+import dotenv from "dotenv";
 import { MediaModality, PrismaClient, RoleName } from "@prisma/client";
 import { hashPassword } from "../src/utils/crypto";
+
+dotenv.config({ path: path.resolve(__dirname, "../../.env") });
 
 const prisma = new PrismaClient();
 
