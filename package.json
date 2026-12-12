@@ -1,0 +1,17 @@
+{
+  "name": "truthledger",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TruthLedger - AI-Powered Deepfake Detection and Cryptographic Media Authenticity Verification Platform",
+  "scripts": {
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "dev:blockchain": "npm --prefix blockchain run node",
+    "build:backend": "npm --prefix backend run build",
+    "build:frontend": "npm --prefix frontend run build",
+    "build:blockchain": "npm --prefix blockchain run compile",
+    "test:backend": "npm --prefix backend test",
+    "test:blockchain": "npm --prefix blockchain test",
+    "test:mcp": "npm --prefix mcp-server test"
+  }
+}

@@ -1,0 +1,47 @@
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Node / Frontend / Backend
+node_modules/
+dist/
+build/
+.vite/
+.eslintcache
+coverage/
+*.tsbuildinfo
+
+# Python / AI / RAG
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+
+# Hardhat / Blockchain
+blockchain/cache/
+blockchain/artifacts/
+blockchain/typechain-types/
+
+# Runtime / Storage / Logs / DBs
+logs/
+*.log
+*.pid
+storage/
+uploads/
+tmp/
+temp_processing/
+*.db
+*.sqlite
+*.sqlite3
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

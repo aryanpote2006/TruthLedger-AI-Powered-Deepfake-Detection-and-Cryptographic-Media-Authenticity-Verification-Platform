@@ -1,0 +1,7 @@
+# TruthLedger AI Usage Log
+
+This log records genuine AI tool usage throughout TruthLedger development, including AI coding assistance and practical AI integrations (`n8n`, `MCP`, `RAG`, `OpenClaw`).
+
+| Date | AI Tool | Purpose | Task Performed | Prompt / Instruction Summary | Files / Components Affected | Actual Output | Verification Performed | Result | Developer Contribution |
+|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-12 | Antigravity AI Coding Assistant | Phase 0 Environment Audit & Project Bootstrap | Audited workspace, host services (PostgreSQL 18, WSL2 Redis 8, Mailpit, FFmpeg, RTX 3050 GPU), disk space (`C:` 4.38 GB vs `D:` 203.19 GB), and pre-cached models/eval samples; initialized Git monorepo, `.gitignore`, `.npmrc`, `.env.example`, `.env`, and `D:\TruthLedgerData\venv`. | Audit empty workspace and bootstrap greenfield TruthLedger architecture on Windows with heavy storage on `D:\TruthLedgerData` and zero Docker. | `.gitignore`, `.npmrc`, `.env.example`, `.env`, `package.json`, `README.md`, `AI_USAGE_LOG.md`, `D:\TruthLedgerData\*` | Monorepo directories, git repo, local secrets in `.env`, npm cache redirected to `D:`, Python 3.12.10 venv created on `D:\TruthLedgerData\venv`. | Checked `git config`, `Test-Path .env`, `python.exe --version`, `psql` & WSL2 Redis reachability. | Verified Phase 0 bootstrap; noted PostgreSQL password needed for live DB migration. | Defined architecture requirements, hardware constraints, storage layout (`D:\TruthLedgerData`), and verified environment prerequisites. |
