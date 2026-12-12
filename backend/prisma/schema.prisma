@@ -1,0 +1,580 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum RoleName {
+  USER
+  RESEARCHER
+  INVESTIGATOR
+  ADMIN
+}
+
+enum MediaModality {
+  IMAGE
+  VIDEO
+  AUDIO
+}
+
+enum AnalysisStatus {
+  PENDING
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum PredictionLabel {
+  REAL
+  FAKE
+  UNCERTAIN
+  UNSUPPORTED
+}
+
+enum UncertaintyStatus {
+  CONFIDENT
+  UNCERTAIN
+  UNSUPPORTED
+}
+
+enum VerificationStatus {
+  MATCHED
+  MISMATCH
+  NOT_FOUND
+  INVALID_INPUT
+}
+
+enum BlockchainStatus {
+  PENDING
+  CONFIRMED
+  FAILED
+  MISMATCH
+}
+
+enum CaseStatus {
+  OPEN
+  IN_REVIEW
+  ESCALATED
+  CLOSED
+}
+
+enum IntegrationStatus {
+  CONNECTED
+  DISCONNECTED
+  ERROR
+  BLOCKED
+}
+
+model Role {
+  id          String           @id @default(cuid())
+  name        RoleName         @unique
+  description String
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  users       User[]
+  permissions RolePermission[]
+}
+
+model Permission {
+  id          String           @id @default(cuid())
+  code        String           @unique
+  description String
+  createdAt   DateTime         @default(now())
+  roles       RolePermission[]
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model User {
+  id                 String              @id @default(cuid())
+  email              String              @unique
+  fullName           String
+  passwordHash       String
+  roleId             String
+  role               Role                @relation(fields: [roleId], references: [id])
+  emailVerified      Boolean             @default(false)
+  isSuspended        Boolean             @default(false)
+  suspensionReason   String?
+  isServiceAccount   Boolean             @default(false)
+  twoFactorEnabled   Boolean             @default(false)
+  twoFactorSecretEnc String?
+  lastLoginAt        DateTime?
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  refreshTokens      RefreshToken[]
+  recoveryCodes      RecoveryCode[]
+  emailVerifications EmailVerification[]
+  passwordResets     PasswordReset[]
+  media              Media[]
+  mediaHashes        MediaHash[]
+  analyses           Analysis[]
+  verifications      Verification[]
+  blockchainRecords  BlockchainRecord[]
+  casesCreated       InvestigationCase[] @relation("CaseCreator")
+  casesAssigned      InvestigationCase[] @relation("CaseAssignee")
+  evidenceAdded      Evidence[]
+  reports            Report[]
+  auditLogs          AuditLog[]
+  notifications      Notification[]
+  researchDatasets   ResearchDataset[]
+  mcpExecutions      MCPExecution[]
+  approvalRequests   AgentApprovalRequest[]
+
+  @@index([roleId])
+  @@index([isSuspended])
+}
+
+model RefreshToken {
+  id           String    @id @default(cuid())
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash    String    @unique
+  familyId     String
+  ipAddress    String?
+  userAgent    String?
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  replacedById String?
+  lastUsedAt   DateTime  @default(now())
+  createdAt    DateTime  @default(now())
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
+}
+
+model RecoveryCode {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash  String
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model EmailVerification {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model PasswordReset {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model Media {
+  id                      String        @id @default(cuid())
+  userId                  String
+  user                    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  originalFilename        String
+  storagePath             String        @unique
+  modality                MediaModality
+  detectedMime            String
+  claimedExtension        String?
+  fileSizeBytes           BigInt
+  sha256Hash              String
+  forensicsJson           Json
+  metadataInconsistencies Json?
+  isDeleted               Boolean       @default(false)
+  createdAt               DateTime      @default(now())
+  updatedAt               DateTime      @updatedAt
+
+  hashes            MediaHash[]
+  analyses          Analysis[]
+  verifications     Verification[]
+  blockchainRecords BlockchainRecord[]
+  evidence          Evidence[]
+  reports           Report[]
+
+  @@index([userId])
+  @@index([sha256Hash])
+  @@index([modality])
+  @@index([createdAt])
+}
+
+model MediaHash {
+  id                 String             @id @default(cuid())
+  mediaId            String?
+  media              Media?             @relation(fields: [mediaId], references: [id], onDelete: SetNull)
+  userId             String
+  user               User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sha256Hash         String
+  algorithm          String             @default("SHA-256")
+  fileSizeBytes      BigInt?
+  isTrustedReference Boolean            @default(false)
+  label              String?
+  createdAt          DateTime           @default(now())
+
+  blockchainRecords BlockchainRecord[]
+
+  @@index([sha256Hash])
+  @@index([userId])
+  @@index([mediaId])
+}
+
+model AIModel {
+  id               String        @id @default(cuid())
+  name             String
+  version          String
+  modality         MediaModality
+  architecture     String
+  license          String
+  checksumSha256   String?
+  supportedFormats String[]
+  knownLimitations Json
+  benchmarkJson    Json?
+  isActive         Boolean       @default(true)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  analyses Analysis[]
+
+  @@unique([name, version])
+  @@index([modality])
+}
+
+model Analysis {
+  id                 String            @id @default(cuid())
+  mediaId            String
+  media              Media             @relation(fields: [mediaId], references: [id], onDelete: Cascade)
+  userId             String
+  user               User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  aiModelId          String?
+  aiModel            AIModel?          @relation(fields: [aiModelId], references: [id], onDelete: SetNull)
+  modality           MediaModality
+  status             AnalysisStatus    @default(PENDING)
+  queueJobId         String?
+  progress           Int               @default(0)
+  prediction         PredictionLabel?
+  confidence         Float?
+  fakeProbability    Float?
+  realProbability    Float?
+  uncertaintyStatus  UncertaintyStatus?
+  uncertaintyReasons Json?
+  processingTimeMs   Float?
+  deviceUsed         String?
+  rawResultJson      Json?
+  knownLimitations   Json?
+  errorMessage       String?
+  startedAt          DateTime?
+  completedAt        DateTime?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  findings           AnalysisFinding[]
+  evidence           Evidence[]
+  reports            Report[]
+  workflowExecutions WorkflowExecution[]
+
+  @@index([userId])
+  @@index([mediaId])
+  @@index([status])
+  @@index([prediction])
+  @@index([createdAt])
+}
+
+model AnalysisFinding {
+  id                String   @id @default(cuid())
+  analysisId        String
+  analysis          Analysis @relation(fields: [analysisId], references: [id], onDelete: Cascade)
+  findingType       String
+  severity          String
+  description       String
+  timestampStartSec Float?
+  timestampEndSec   Float?
+  metadataJson      Json?
+  createdAt         DateTime @default(now())
+
+  @@index([analysisId])
+}
+
+model Verification {
+  id              String             @id @default(cuid())
+  userId          String
+  user            User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  mediaId         String?
+  media           Media?             @relation(fields: [mediaId], references: [id], onDelete: SetNull)
+  submittedSha256 String
+  referenceSha256 String?
+  matched         Boolean
+  status          VerificationStatus
+  notes           String?
+  createdAt       DateTime           @default(now())
+
+  reports Report[]
+
+  @@index([userId])
+  @@index([submittedSha256])
+  @@index([createdAt])
+}
+
+model BlockchainRecord {
+  id                String           @id @default(cuid())
+  mediaId           String?
+  media             Media?           @relation(fields: [mediaId], references: [id], onDelete: SetNull)
+  mediaHashId       String?
+  mediaHash         MediaHash?       @relation(fields: [mediaHashId], references: [id], onDelete: SetNull)
+  userId            String
+  user              User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sha256Hash        String
+  network           String
+  chainId           Int
+  contractAddress   String
+  transactionHash   String?          @unique
+  blockNumber       Int?
+  blockTimestamp    DateTime?
+  registrarAddress  String?
+  status            BlockchainStatus @default(PENDING)
+  errorMessage      String?
+  verifiedOnChainAt DateTime?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  evidence Evidence[]
+  reports  Report[]
+
+  @@index([sha256Hash])
+  @@index([userId])
+  @@index([status])
+}
+
+model InvestigationCase {
+  id           String     @id @default(cuid())
+  caseNumber   String     @unique
+  title        String
+  description  String
+  status       CaseStatus @default(OPEN)
+  priority     String     @default("MEDIUM")
+  createdById  String
+  createdBy    User       @relation("CaseCreator", fields: [createdById], references: [id])
+  assignedToId String?
+  assignedTo   User?      @relation("CaseAssignee", fields: [assignedToId], references: [id])
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  evidence Evidence[]
+
+  @@index([status])
+  @@index([createdById])
+}
+
+model Evidence {
+  id                 String            @id @default(cuid())
+  caseId             String
+  investigationCase  InvestigationCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  mediaId            String
+  media              Media             @relation(fields: [mediaId], references: [id], onDelete: Cascade)
+  analysisId         String?
+  analysis           Analysis?         @relation(fields: [analysisId], references: [id], onDelete: SetNull)
+  blockchainRecordId String?
+  blockchainRecord   BlockchainRecord? @relation(fields: [blockchainRecordId], references: [id], onDelete: SetNull)
+  addedById          String
+  addedBy            User              @relation(fields: [addedById], references: [id])
+  chainOfCustodyNote String
+  collectedAt        DateTime          @default(now())
+
+  @@index([caseId])
+  @@index([mediaId])
+}
+
+model Report {
+  id                    String            @id @default(cuid())
+  reportCode            String            @unique
+  userId                String
+  user                  User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  mediaId               String
+  media                 Media             @relation(fields: [mediaId], references: [id], onDelete: Cascade)
+  analysisId            String
+  analysis              Analysis          @relation(fields: [analysisId], references: [id], onDelete: Cascade)
+  verificationId        String?
+  verification          Verification?     @relation(fields: [verificationId], references: [id], onDelete: SetNull)
+  blockchainRecordId    String?
+  blockchainRecord      BlockchainRecord? @relation(fields: [blockchainRecordId], references: [id], onDelete: SetNull)
+  title                 String
+  aiAssessmentJson      Json
+  cryptoIntegrityJson   Json
+  blockchainStatusJson  Json
+  forensicsSummaryJson  Json
+  limitationsText       String
+  pdfPath               String?
+  createdAt             DateTime          @default(now())
+
+  @@index([userId])
+  @@index([analysisId])
+  @@index([createdAt])
+}
+
+model AuditLog {
+  id            String   @id @default(cuid())
+  actorUserId   String?
+  actor         User?    @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  actorType     String   @default("USER")
+  action        String
+  resourceType  String
+  resourceId    String?
+  correlationId String?
+  ipAddress     String?
+  userAgent     String?
+  status        String   @default("SUCCESS")
+  detailsJson   Json?
+  createdAt     DateTime @default(now())
+
+  @@index([actorUserId])
+  @@index([action])
+  @@index([createdAt])
+}
+
+model Notification {
+  id           String    @id @default(cuid())
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type         String
+  channel      String    @default("IN_APP")
+  title        String
+  message      String
+  isRead       Boolean   @default(false)
+  metadataJson Json?
+  sentAt       DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@index([userId, isRead])
+  @@index([createdAt])
+}
+
+model ResearchDataset {
+  id          String        @id @default(cuid())
+  userId      String
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  modality    MediaModality
+  itemCount   Int           @default(0)
+  metadataJson Json?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@index([userId])
+}
+
+model Integration {
+  id                String              @id @default(cuid())
+  key               String              @unique
+  displayName       String
+  status            IntegrationStatus   @default(DISCONNECTED)
+  lastCheckedAt     DateTime?
+  lastSuccessAt     DateTime?
+  lastError         String?
+  configSummaryJson Json?
+  updatedAt         DateTime            @updatedAt
+  executions        WorkflowExecution[]
+}
+
+model WorkflowExecution {
+  id                 String       @id @default(cuid())
+  integrationId      String
+  integration        Integration  @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  workflowName       String
+  eventId            String       @unique
+  analysisId         String?
+  analysis           Analysis?    @relation(fields: [analysisId], references: [id], onDelete: SetNull)
+  status             String
+  attempts           Int          @default(1)
+  payloadSummaryJson Json?
+  responseJson       Json?
+  errorMessage       String?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  @@index([integrationId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+model RAGDocument {
+  id             String     @id @default(cuid())
+  sourcePath     String     @unique
+  title          String
+  category       String
+  isConfidential Boolean    @default(false)
+  allowedRoles   String[]
+  sha256Hash     String
+  chunkCount     Int        @default(0)
+  indexedAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+  chunks         RAGChunk[]
+}
+
+model RAGChunk {
+  id         String      @id @default(cuid())
+  documentId String
+  document   RAGDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  chunkIndex Int
+  content    String
+  tokenCount Int
+  embedding  Float[]
+  createdAt  DateTime    @default(now())
+
+  @@unique([documentId, chunkIndex])
+  @@index([documentId])
+}
+
+model MCPExecution {
+  id                String   @id @default(cuid())
+  toolName          String
+  actorUserId       String?
+  actor             User?    @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  roleName          String?
+  correlationId     String?
+  paramsSummaryJson Json?
+  status            String
+  durationMs        Float?
+  errorMessage      String?
+  createdAt         DateTime @default(now())
+
+  @@index([toolName])
+  @@index([createdAt])
+}
+
+model AgentApprovalRequest {
+  id             String    @id @default(cuid())
+  requestedById  String
+  requestedBy    User      @relation(fields: [requestedById], references: [id])
+  agentName      String    @default("openclaw")
+  actionType     String
+  targetResource String?
+  rationale      String
+  status         String    @default("PENDING_APPROVAL")
+  reviewedBy     String?
+  reviewedAt     DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@index([status])
+}
