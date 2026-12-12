@@ -1,0 +1,67 @@
+{
+  "name": "TruthLedger - Workflow A: Analysis Completion Notification",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "truthledger/analysis-notification",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "tl-wf-a-webhook",
+      "name": "TruthLedger Analysis Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "truthledger-analysis-notification"
+    },
+    {
+      "parameters": {
+        "jsCode": "const headers = $input.first().json.headers || {};\nconst body = $input.first().json.body || $input.first().json;\nif (!body || !body.eventId || !body.data || !body.data.analysisId) {\n  throw new Error('Invalid TruthLedger analysis event payload');\n}\nreturn [{ json: { valid: true, eventId: body.eventId, data: body.data } }];"
+      },
+      "id": "tl-wf-a-validate",
+      "name": "Validate Event Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "noreply@truthledger.local",
+        "toEmail": "={{ $json.data.userEmail }}",
+        "subject": "=TruthLedger Analysis Ready: {{ $json.data.fileName }}",
+        "emailFormat": "text",
+        "text": "=TruthLedger Analysis Complete\n\nAnalysis ID: {{ $json.data.analysisId }}\nModality: {{ $json.data.modality }}\nPrediction: {{ $json.data.prediction }} ({{ $json.data.uncertaintyStatus }})\nConfidence: {{ $json.data.confidence }}\nSHA-256: {{ $json.data.sha256Hash }}\n\nReminder: AI predictions are probabilistic and cannot independently prove authenticity."
+      },
+      "id": "tl-wf-a-email",
+      "name": "Send Mailpit Notification",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, eventId: $('Validate Event Payload').item.json.eventId, workflow: 'analysis-notification' }) }}"
+      },
+      "id": "tl-wf-a-respond",
+      "name": "Respond to Backend",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [960, 300]
+    }
+  ],
+  "connections": {
+    "TruthLedger Analysis Webhook": {
+      "main": [[{ "node": "Validate Event Payload", "type": "main", "index": 0 }]]
+    },
+    "Validate Event Payload": {
+      "main": [[{ "node": "Send Mailpit Notification", "type": "main", "index": 0 }]]
+    },
+    "Send Mailpit Notification": {
+      "main": [[{ "node": "Respond to Backend", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" }
+}

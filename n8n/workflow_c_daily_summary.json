@@ -1,0 +1,61 @@
+{
+  "name": "TruthLedger - Workflow C: Daily System Summary",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "hours", "hoursInterval": 24 }]
+        }
+      },
+      "id": "tl-wf-c-cron",
+      "name": "Daily Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "url": "http://127.0.0.1:5000/api/v1/integrations/n8n/daily-summary",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Webhook-Secret",
+              "value": "={{ $env.N8N_WEBHOOK_SECRET }}"
+            }
+          ]
+        },
+        "options": { "timeout": 10000 }
+      },
+      "id": "tl-wf-c-http",
+      "name": "Fetch Authorized Stats",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "noreply@truthledger.local",
+        "toEmail": "admin@truthledger.local",
+        "subject": "TruthLedger Daily Operational Summary",
+        "emailFormat": "text",
+        "text": "=TruthLedger 24h Summary ({{ $json.generatedAt }})\nAnalyses (24h): {{ $json.summary.analysesLast24h }}\nFlagged FAKE (24h): {{ $json.summary.flaggedFakeLast24h }}\nUncertain (24h): {{ $json.summary.uncertainLast24h }}\nFailed (24h): {{ $json.summary.failedAnalysesLast24h }}\nTotal Media Stored: {{ $json.summary.totalMediaStored }}"
+      },
+      "id": "tl-wf-c-email",
+      "name": "Email Admin Summary",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [720, 300]
+    }
+  ],
+  "connections": {
+    "Daily Schedule Trigger": {
+      "main": [[{ "node": "Fetch Authorized Stats", "type": "main", "index": 0 }]]
+    },
+    "Fetch Authorized Stats": {
+      "main": [[{ "node": "Email Admin Summary", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" }
+}

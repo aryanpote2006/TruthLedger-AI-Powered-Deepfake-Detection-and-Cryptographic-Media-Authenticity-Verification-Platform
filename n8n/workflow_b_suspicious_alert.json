@@ -1,0 +1,50 @@
+{
+  "name": "TruthLedger - Workflow B: Suspicious Media Alert",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "truthledger/suspicious-media-alert",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "tl-wf-b-webhook",
+      "name": "Suspicious Media Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "truthledger-suspicious-media-alert"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nconst d = body.data || {};\nif (d.prediction !== 'FAKE' || Number(d.confidence || 0) < 0.75) {\n  return [{ json: { triggerAlert: false, eventId: body.eventId, reason: 'Below suspicious threshold' } }];\n}\nreturn [{ json: { triggerAlert: true, eventId: body.eventId, data: d } }];"
+      },
+      "id": "tl-wf-b-check",
+      "name": "Evaluate Suspicious Threshold",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, alertCreated: $json.triggerAlert, eventId: $json.eventId }) }}"
+      },
+      "id": "tl-wf-b-respond",
+      "name": "Respond Alert Status",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [740, 300]
+    }
+  ],
+  "connections": {
+    "Suspicious Media Webhook": {
+      "main": [[{ "node": "Evaluate Suspicious Threshold", "type": "main", "index": 0 }]]
+    },
+    "Evaluate Suspicious Threshold": {
+      "main": [[{ "node": "Respond Alert Status", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" }
+}
