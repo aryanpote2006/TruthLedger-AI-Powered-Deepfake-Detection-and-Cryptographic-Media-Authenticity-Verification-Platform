@@ -1,5 +1,11 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { api, clearStoredTokens, getStoredAccessToken, setStoredTokens } from "@/lib/api";
+import {
+  api,
+  clearStoredTokens,
+  getStoredAccessToken,
+  refreshSessionToken,
+  setStoredTokens,
+} from "@/lib/api";
 
 export type RoleName = "USER" | "RESEARCHER" | "INVESTIGATOR" | "ADMIN";
 
@@ -33,13 +39,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState<boolean>(true);
 
   const refreshUser = async () => {
-    const token = getStoredAccessToken();
-    if (!token) {
-      setUser(null);
-      setLoading(false);
-      return;
-    }
     try {
+      let token = getStoredAccessToken();
+      if (!token) {
+        token = await refreshSessionToken();
+      }
+      if (!token) {
+        setUser(null);
+        return;
+      }
       const res = await api.get("/auth/me");
       setUser(res.data.user);
     } catch {
@@ -64,14 +72,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (res.data.requiresTwoFactor) {
       return { requiresTwoFactor: true };
     }
-    setStoredTokens(res.data.accessToken, res.data.refreshToken);
+    setStoredTokens(res.data.accessToken);
     setUser(res.data.user);
     return {};
   };
 
   const logout = async () => {
-    const rt = localStorage.getItem("tl_refresh_token");
-    await api.post("/auth/logout", { refreshToken: rt }).catch(() => undefined);
+    await api.post("/auth/logout", {}).catch(() => undefined);
     clearStoredTokens();
     setUser(null);
   };

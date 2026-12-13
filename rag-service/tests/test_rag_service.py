@@ -10,11 +10,10 @@ RAG_APP_ROOT = Path(__file__).resolve().parents[1]
 if str(RAG_APP_ROOT) not in sys.path:
     sys.path.insert(0, str(RAG_APP_ROOT))
 
-import pytest  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
-from app.config import get_rag_settings  # noqa: E402
-from app.ingest import embedding_engine, ingest_documents  # noqa: E402
-from app.main import app, query_rag_store  # noqa: E402
+import pytest
+from app.ingest import embedding_engine, ingest_documents
+from app.main import app, query_rag_store
+from fastapi.testclient import TestClient
 
 
 @pytest.fixture(scope="module")
@@ -101,5 +100,16 @@ def test_rag_http_internal_auth():
     client = TestClient(app)
     unauth = client.post("/internal/rag/query", json={"question": "test query"})
     assert unauth.status_code == 401
+    assert client.get("/openapi.json").status_code == 404
+    assert client.get("/docs").status_code == 404
     health = client.get("/health")
     assert health.status_code == 200
+
+
+def test_rag_unrecognized_role_cannot_access_confidential(sample_rag_env):
+    res = query_rag_store(
+        question="What password hashing and X-Internal-API-Key header does security architecture use?",
+        user_role="GUEST_UNKNOWN",
+        store_dir=sample_rag_env["store_dir"],
+    )
+    assert all(c["source_path"] != "SECURITY_DOCUMENTATION.md" for c in res["citations"])

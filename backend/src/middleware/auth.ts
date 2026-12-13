@@ -25,19 +25,55 @@ declare global {
 export interface AccessTokenPayload {
   sub: string;
   role: RoleName;
+  sid?: string;
+  iatMs?: number;
   type: "access";
+  iat?: number;
 }
 
-export function signAccessToken(userId: string, role: RoleName): string {
-  return jwt.sign({ sub: userId, role, type: "access" }, env.jwtAccessSecret, {
-    expiresIn: env.jwtAccessExpiresIn as jwt.SignOptions["expiresIn"],
-  });
+const JWT_VERIFY_OPTIONS = {
+  algorithms: ["HS256"] as const,
+  issuer: "truthledger",
+  audience: "truthledger-api",
+};
+
+export function signAccessToken(
+  userId: string,
+  role: RoleName,
+  sessionFamilyId?: string,
+  minIssuedAtMs?: number
+): string {
+  const nowMs = Date.now();
+  const iatMs = minIssuedAtMs && nowMs <= minIssuedAtMs ? minIssuedAtMs + 1 : nowMs;
+  return jwt.sign(
+    {
+      sub: userId,
+      role,
+      ...(sessionFamilyId ? { sid: sessionFamilyId } : {}),
+      iatMs,
+      type: "access",
+    },
+    env.jwtAccessSecret,
+    {
+      algorithm: "HS256",
+      issuer: "truthledger",
+      audience: "truthledger-api",
+      expiresIn: env.jwtAccessExpiresIn as jwt.SignOptions["expiresIn"],
+    }
+  );
 }
 
 export function signRefreshToken(userId: string, familyId: string, tokenId: string): string {
-  return jwt.sign({ sub: userId, familyId, jti: tokenId, type: "refresh" }, env.jwtRefreshSecret, {
-    expiresIn: env.jwtRefreshExpiresIn as jwt.SignOptions["expiresIn"],
-  });
+  return jwt.sign(
+    { sub: userId, familyId, jti: tokenId, type: "refresh" },
+    env.jwtRefreshSecret,
+    {
+      algorithm: "HS256",
+      issuer: "truthledger",
+      audience: "truthledger-api",
+      expiresIn: env.jwtRefreshExpiresIn as jwt.SignOptions["expiresIn"],
+    }
+  );
 }
 
 export async function requireAuth(
@@ -60,7 +96,11 @@ export async function requireAuth(
 
     let decoded: AccessTokenPayload;
     try {
-      decoded = jwt.verify(token, env.jwtAccessSecret) as AccessTokenPayload;
+      decoded = jwt.verify(token, env.jwtAccessSecret, {
+        algorithms: [...JWT_VERIFY_OPTIONS.algorithms],
+        issuer: JWT_VERIFY_OPTIONS.issuer,
+        audience: JWT_VERIFY_OPTIONS.audience,
+      }) as AccessTokenPayload;
     } catch {
       throw new AppError(401, "INVALID_TOKEN", "Access token is invalid or expired");
     }
@@ -90,6 +130,33 @@ export async function requireAuth(
         "ACCOUNT_SUSPENDED",
         user.suspensionReason || "Your account has been suspended by an administrator"
       );
+    }
+
+    if (user.tokenValidAfter) {
+      const issuedMs =
+        typeof decoded.iatMs === "number"
+          ? decoded.iatMs
+          : typeof decoded.iat === "number"
+            ? decoded.iat * 1000
+            : 0;
+      if (issuedMs < user.tokenValidAfter.getTime()) {
+        throw new AppError(401, "TOKEN_REVOKED", "Session was invalidated; please sign in again");
+      }
+    }
+
+    if (decoded.sid) {
+      const activeSession = await prisma.refreshToken.findFirst({
+        where: {
+          familyId: decoded.sid,
+          userId: user.id,
+          revokedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+        select: { id: true },
+      });
+      if (!activeSession) {
+        throw new AppError(401, "SESSION_REVOKED", "Session has been logged out or revoked");
+      }
     }
 
     req.user = {

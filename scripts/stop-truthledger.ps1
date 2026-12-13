@@ -22,13 +22,32 @@ function Stop-ProcessTree([int]$ParentPid) {
 
 foreach ($entry in $entries) {
   if ($entry -and $entry.pid) {
-    $p = Get-Process -Id ([int]$entry.pid) -ErrorAction SilentlyContinue
-    if ($p) {
-      Write-Host "[STOP] $($entry.name) (PID $($entry.pid))" -ForegroundColor Yellow
-      Stop-ProcessTree -ParentPid ([int]$entry.pid)
-    } else {
-      Write-Host "[GONE] $($entry.name) (PID $($entry.pid))" -ForegroundColor Gray
+    if ($entry.preExisting -eq $true) {
+      Write-Host "[SKIP] $($entry.name) (PID $($entry.pid)) was pre-existing; leaving untouched" -ForegroundColor Gray
+      continue
     }
+    $pidInt = [int]$entry.pid
+    $p = Get-Process -Id $pidInt -ErrorAction SilentlyContinue
+    if (-not $p) {
+      Write-Host "[GONE] $($entry.name) (PID $pidInt)" -ForegroundColor Gray
+      continue
+    }
+    if ($entry.exeName -and ($p.ProcessName -ne [string]$entry.exeName)) {
+      Write-Host "[SKIP] PID $pidInt process name '$($p.ProcessName)' does not match '$($entry.exeName)' (possible PID reuse)" -ForegroundColor DarkYellow
+      continue
+    }
+    if ($entry.creationTimeUtc) {
+      try {
+        $expectedStart = [DateTimeOffset]::Parse([string]$entry.creationTimeUtc).UtcDateTime
+        $actualStart = $p.StartTime.ToUniversalTime()
+        if ([Math]::Abs(($actualStart - $expectedStart).TotalSeconds) -gt 10) {
+          Write-Host "[SKIP] PID $pidInt start time mismatch (possible PID reuse); leaving running" -ForegroundColor DarkYellow
+          continue
+        }
+      } catch {}
+    }
+    Write-Host "[STOP] $($entry.name) (PID $pidInt)" -ForegroundColor Yellow
+    Stop-ProcessTree -ParentPid $pidInt
   }
 }
 

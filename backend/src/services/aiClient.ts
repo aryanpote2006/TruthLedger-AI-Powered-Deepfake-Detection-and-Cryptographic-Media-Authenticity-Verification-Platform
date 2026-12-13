@@ -4,6 +4,29 @@ import axios from "axios";
 import { MediaModality } from "@prisma/client";
 import { env } from "../config/env";
 
+export async function pingAiServiceHealth(): Promise<{
+  reachable: boolean;
+  status: string;
+  error?: string;
+}> {
+  try {
+    const healthResp = await axios.get(`${env.aiServiceUrl}/health`, {
+      timeout: 1500,
+      proxy: false,
+    });
+    return {
+      reachable: true,
+      status: healthResp.data?.status || "ok",
+    };
+  } catch (err) {
+    return {
+      reachable: false,
+      status: "unreachable",
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 export async function checkAiServiceHealth(): Promise<{
   reachable: boolean;
   status: string;
@@ -15,10 +38,11 @@ export async function checkAiServiceHealth(): Promise<{
 }> {
   try {
     const [healthResp, modelsResp] = await Promise.all([
-      axios.get(`${env.aiServiceUrl}/health`, { timeout: 5000 }),
+      axios.get(`${env.aiServiceUrl}/health`, { timeout: 3000, proxy: false }),
       axios
         .get(`${env.aiServiceUrl}/internal/models`, {
-          timeout: 5000,
+          timeout: 3000,
+          proxy: false,
           headers: { "X-Internal-API-Key": env.internalAiApiKey },
         })
         .catch(() => null),
@@ -40,16 +64,27 @@ export async function checkAiServiceHealth(): Promise<{
   }
 }
 
+export class PermanentAiError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PermanentAiError";
+  }
+}
+
 export async function invokeAiAnalysis(params: {
   modality: MediaModality;
   filePath: string;
   originalFilename: string;
   correlationId?: string;
+  detectorProfile?: string;
 }): Promise<Record<string, unknown>> {
-  const endpoint = `${env.aiServiceUrl}/internal/analyze/${params.modality.toLowerCase()}`;
+  const baseEndpoint = `${env.aiServiceUrl}/internal/analyze/${params.modality.toLowerCase()}`;
+  const endpoint =
+    params.modality === MediaModality.IMAGE && params.detectorProfile
+      ? `${baseEndpoint}?detector_profile=${encodeURIComponent(params.detectorProfile)}`
+      : baseEndpoint;
   const form = new FormData();
-  const buffer = await fs.promises.readFile(params.filePath);
-  const blob = new Blob([buffer]);
+  const blob = await fs.openAsBlob(params.filePath);
   form.append("file", blob, path.basename(params.originalFilename));
 
   const response = await fetch(endpoint, {
@@ -64,11 +99,49 @@ export async function invokeAiAnalysis(params: {
 
   const data = (await response.json()) as Record<string, unknown>;
   if (!response.ok) {
-    throw new Error(
+    const msg =
       typeof data?.detail === "string"
         ? data.detail
-        : `AI service returned HTTP ${response.status}`
-    );
+        : `AI service returned HTTP ${response.status}`;
+    if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+      throw new PermanentAiError(msg);
+    }
+    throw new Error(msg);
+  }
+  return data;
+}
+
+export async function invokeCpuForensics(params: {
+  modality: MediaModality;
+  filePath: string;
+  originalFilename: string;
+  correlationId?: string;
+}): Promise<Record<string, unknown>> {
+  const endpoint = `${env.aiServiceUrl}/internal/forensics/${params.modality.toLowerCase()}`;
+  const form = new FormData();
+  const blob = await fs.openAsBlob(params.filePath);
+  form.append("file", blob, path.basename(params.originalFilename));
+
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "X-Internal-API-Key": env.internalAiApiKey,
+      ...(params.correlationId ? { "X-Correlation-ID": params.correlationId } : {}),
+    },
+    body: form,
+    signal: AbortSignal.timeout(120_000),
+  });
+
+  const data = (await response.json()) as Record<string, unknown>;
+  if (!response.ok) {
+    const msg =
+      typeof data?.detail === "string"
+        ? data.detail
+        : `Forensic service returned HTTP ${response.status}`;
+    if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+      throw new PermanentAiError(msg);
+    }
+    throw new Error(msg);
   }
   return data;
 }

@@ -20,6 +20,8 @@ interface McpAuthContext {
   actorEmail?: string;
 }
 
+const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{4,64}$/;
+
 function safeEqual(a: string, b: string): boolean {
   const ba = Buffer.from(a);
   const bb = Buffer.from(b);
@@ -53,29 +55,59 @@ async function authorizeAndLog(
     throw new Error("UNAUTHORIZED: Invalid MCP_API_TOKEN");
   }
 
-  const actorEmail = (auth.actorEmail || "admin@truthledger.local").toLowerCase().trim();
+  const actorEmail = (auth.actorEmail || "").toLowerCase().trim();
+  if (!actorEmail) {
+    await prisma.mCPExecution
+      .create({
+        data: {
+          toolName,
+          correlationId,
+          paramsSummaryJson: paramsSummary as object,
+          status: "UNAUTHORIZED",
+          durationMs: Date.now() - t0,
+          errorMessage: "actorEmail is required",
+        },
+      })
+      .catch(() => undefined);
+    throw new Error("UNAUTHORIZED: Explicit actorEmail is required");
+  }
   const user = await prisma.user.findUnique({
     where: { email: actorEmail },
     include: { role: true },
   });
 
   if (!user || user.isSuspended) {
+    await prisma.mCPExecution
+      .create({
+        data: {
+          toolName,
+          actorUserId: user?.id ?? null,
+          correlationId,
+          paramsSummaryJson: paramsSummary as object,
+          status: "UNAUTHORIZED",
+          durationMs: Date.now() - t0,
+          errorMessage: "Actor account missing or suspended",
+        },
+      })
+      .catch(() => undefined);
     throw new Error("UNAUTHORIZED: Actor account missing or suspended");
   }
 
   if (!allowedRoles.includes(user.role.name)) {
-    await prisma.mCPExecution.create({
-      data: {
-        toolName,
-        actorUserId: user.id,
-        roleName: user.role.name,
-        correlationId,
-        paramsSummaryJson: paramsSummary as object,
-        status: "FORBIDDEN",
-        durationMs: Date.now() - t0,
-        errorMessage: `Role ${user.role.name} not allowed for ${toolName}`,
-      },
-    });
+    await prisma.mCPExecution
+      .create({
+        data: {
+          toolName,
+          actorUserId: user.id,
+          roleName: user.role.name,
+          correlationId,
+          paramsSummaryJson: paramsSummary as object,
+          status: "FORBIDDEN",
+          durationMs: Date.now() - t0,
+          errorMessage: `Role ${user.role.name} not allowed for ${toolName}`,
+        },
+      })
+      .catch(() => undefined);
     throw new Error(`FORBIDDEN: Role ${user.role.name} cannot invoke ${toolName}`);
   }
 
@@ -96,7 +128,13 @@ async function authorizeAndLog(
       content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const safeMsg =
+      rawMsg.startsWith("FORBIDDEN:") ||
+      rawMsg.startsWith("UNAUTHORIZED:") ||
+      rawMsg.endsWith("not found")
+        ? rawMsg
+        : "MCP tool execution failed";
     await prisma.mCPExecution
       .create({
         data: {
@@ -107,11 +145,11 @@ async function authorizeAndLog(
           paramsSummaryJson: paramsSummary as object,
           status: "ERROR",
           durationMs: Date.now() - t0,
-          errorMessage: msg,
+          errorMessage: rawMsg.slice(0, 500),
         },
       })
       .catch(() => undefined);
-    throw err;
+    throw new Error(safeMsg);
   }
 }
 
@@ -122,8 +160,8 @@ export function createTruthLedgerMcpServer() {
   });
 
   const authSchema = {
-    apiToken: z.string().min(8).describe("TruthLedger MCP API bearer token"),
-    actorEmail: z.string().email().optional().describe("Authorized TruthLedger user email"),
+    apiToken: z.string().min(8).max(256).describe("TruthLedger MCP API bearer token"),
+    actorEmail: z.string().email().max(200).optional().describe("Authorized TruthLedger user email"),
   };
 
   const registerTool = server.tool.bind(server) as (
@@ -146,7 +184,7 @@ export function createTruthLedgerMcpServer() {
         async () => {
           const dbOk = await prisma.$queryRaw`SELECT 1 as ok`.then(() => true).catch(() => false);
           const aiHealth = await axios
-            .get(`${AI_SERVICE_URL}/health`, { timeout: 3000 })
+            .get(`${AI_SERVICE_URL}/health`, { timeout: 3000, proxy: false })
             .then((r) => r.data)
             .catch(() => ({ status: "unreachable" }));
           return { database: dbOk ? "connected" : "disconnected", aiService: aiHealth };
@@ -159,7 +197,7 @@ export function createTruthLedgerMcpServer() {
     "Retrieve status and probabilistic result summary of an authorized analysis",
     {
       ...authSchema,
-      analysisId: z.string().min(1),
+      analysisId: z.string().regex(SAFE_ID_REGEX, "Invalid analysis identifier"),
     },
     async (args) =>
       authorizeAndLog(
@@ -185,7 +223,8 @@ export function createTruthLedgerMcpServer() {
             },
           });
           if (!analysis) throw new Error("Analysis not found");
-          if (actor.role === RoleName.USER && analysis.userId !== actor.id) {
+          const isPriv = actor.role === RoleName.ADMIN || actor.role === RoleName.INVESTIGATOR;
+          if (!isPriv && analysis.userId !== actor.id) {
             throw new Error("FORBIDDEN: Cannot access another user's analysis");
           }
           return analysis;
@@ -198,7 +237,7 @@ export function createTruthLedgerMcpServer() {
     "Retrieve authorized forensic report sections (AI, SHA-256, blockchain, forensics)",
     {
       ...authSchema,
-      reportId: z.string().min(1),
+      reportId: z.string().regex(SAFE_ID_REGEX, "Invalid report identifier"),
     },
     async (args) =>
       authorizeAndLog(
@@ -224,7 +263,8 @@ export function createTruthLedgerMcpServer() {
             },
           });
           if (!report) throw new Error("Report not found");
-          if (actor.role === RoleName.USER && report.userId !== actor.id) {
+          const isPriv = actor.role === RoleName.ADMIN || actor.role === RoleName.INVESTIGATOR;
+          if (!isPriv && report.userId !== actor.id) {
             throw new Error("FORBIDDEN: Cannot access another user's report");
           }
           return report;

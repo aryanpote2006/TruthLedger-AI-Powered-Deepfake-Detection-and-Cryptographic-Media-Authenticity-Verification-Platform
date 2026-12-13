@@ -9,10 +9,23 @@ import { env } from "../config/env";
 import { prisma } from "../db/prisma";
 import { hasAnyRole, requireAuth } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
+import { uploadRateLimiter } from "../middleware/rateLimit";
 import { recordAuditLog } from "../services/auditService";
 import { sha256FileStream } from "../utils/crypto";
+import {
+  assertContainedFile,
+  hasControlOrNullByte,
+  parsePagination,
+  sanitizeFilename,
+} from "../utils/securityHelpers";
 
 export const verificationRouter = Router();
+
+const SAFE_TEMP_EXTS = new Set([
+  ".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp",
+  ".mp4", ".mov", ".mkv", ".avi", ".webm",
+  ".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".bin",
+]);
 
 const tempStorage = multer.diskStorage({
   destination: (_req, _file, cb) => {
@@ -21,12 +34,20 @@ const tempStorage = multer.diskStorage({
     cb(null, dir);
   },
   filename: (_req, file, cb) => {
-    cb(null, `${crypto.randomUUID()}${path.extname(file.originalname).slice(0, 12)}`);
+    const ext = path.extname(sanitizeFilename(file.originalname)).toLowerCase();
+    cb(null, `${crypto.randomUUID()}${SAFE_TEMP_EXTS.has(ext) ? ext : ".bin"}`);
   },
 });
 
 const tempUpload = multer({
   storage: tempStorage,
+  fileFilter: (_req, file, cb) => {
+    if (!file.originalname || hasControlOrNullByte(file.originalname)) {
+      cb(new AppError(400, "INVALID_FILENAME", "Filename contains illegal control or null characters"));
+      return;
+    }
+    cb(null, true);
+  },
   limits: { fileSize: 250 * 1024 * 1024, files: 1 },
 });
 
@@ -35,6 +56,7 @@ const shaRegex = /^[0-9a-f]{64}$/i;
 verificationRouter.post(
   "/hash",
   requireAuth,
+  uploadRateLimiter,
   tempUpload.single("file"),
   async (req: Request, res: Response, next: NextFunction) => {
     const tempPath = req.file?.path;
@@ -47,7 +69,15 @@ verificationRouter.post(
         })
         .parse(req.body || {});
 
+      const isPrivileged = hasAnyRole(req.user!.role, RoleName.ADMIN, RoleName.INVESTIGATOR);
       const isTrusted = markTrustedReference === true || markTrustedReference === "true";
+      if (isTrusted && !isPrivileged) {
+        throw new AppError(
+          403,
+          "FORBIDDEN",
+          "Only investigators and administrators can register trusted reference fingerprints"
+        );
+      }
       let computedSha256: string;
       let fileSizeBytes: number;
       let targetMediaId: string | null = null;
@@ -60,22 +90,25 @@ verificationRouter.post(
         if (!media || media.isDeleted) {
           throw new AppError(404, "MEDIA_NOT_FOUND", "Media item not found");
         }
-        const isPrivileged = hasAnyRole(req.user!.role, RoleName.ADMIN, RoleName.INVESTIGATOR);
         if (!isPrivileged && media.userId !== req.user!.id) {
           throw new AppError(403, "FORBIDDEN", "Not authorized to hash this media item");
         }
-        if (!fs.existsSync(media.storagePath)) {
-          throw new AppError(404, "FILE_MISSING", "Evidence file missing from storage");
-        }
-        computedSha256 = await sha256FileStream(media.storagePath);
+        const { resolved } = assertContainedFile(media.storagePath, env.mediaStorageDir);
+        computedSha256 = await sha256FileStream(resolved);
         fileSizeBytes = Number(media.fileSizeBytes);
         targetMediaId = media.id;
       } else {
         throw new AppError(400, "MISSING_INPUT", "Provide either multipart 'file' or 'mediaId'");
       }
 
+      const isPrivilegedLookup = hasAnyRole(req.user!.role, RoleName.ADMIN, RoleName.INVESTIGATOR);
       const existingMatches = await prisma.mediaHash.findMany({
-        where: { sha256Hash: computedSha256 },
+        where: isPrivilegedLookup
+          ? { sha256Hash: computedSha256 }
+          : {
+              sha256Hash: computedSha256,
+              OR: [{ userId: req.user!.id }, { isTrustedReference: true }],
+            },
         orderBy: { createdAt: "asc" },
         take: 10,
       });
@@ -121,6 +154,7 @@ verificationRouter.post(
 verificationRouter.post(
   "/compare",
   requireAuth,
+  uploadRateLimiter,
   tempUpload.single("file"),
   async (req: Request, res: Response, next: NextFunction) => {
     const tempPath = req.file?.path;
@@ -134,17 +168,25 @@ verificationRouter.post(
         })
         .parse(req.body || {});
 
+      const isPrivileged = hasAnyRole(req.user!.role, RoleName.ADMIN, RoleName.INVESTIGATOR);
       let submittedSha = parsed.submittedSha256?.trim().toLowerCase();
       let mediaId = parsed.mediaId;
 
-      if (req.file && tempPath) {
-        submittedSha = await sha256FileStream(tempPath);
-      } else if (!submittedSha && mediaId) {
+      if (mediaId) {
         const media = await prisma.media.findUnique({ where: { id: mediaId } });
         if (!media || media.isDeleted) {
           throw new AppError(404, "MEDIA_NOT_FOUND", "Submitted media not found");
         }
-        submittedSha = media.sha256Hash.toLowerCase();
+        if (!isPrivileged && media.userId !== req.user!.id) {
+          throw new AppError(403, "FORBIDDEN", "Not authorized to inspect or link this submitted media item");
+        }
+        if (!req.file && !submittedSha) {
+          submittedSha = media.sha256Hash.toLowerCase();
+        }
+      }
+
+      if (req.file && tempPath) {
+        submittedSha = await sha256FileStream(tempPath);
       }
 
       if (!submittedSha || !shaRegex.test(submittedSha)) {
@@ -158,8 +200,12 @@ verificationRouter.post(
       let referenceSha = parsed.referenceSha256?.trim().toLowerCase();
       if (!referenceSha && parsed.referenceMediaId) {
         const refMedia = await prisma.media.findUnique({ where: { id: parsed.referenceMediaId } });
-        if (!refMedia) {
+        if (!refMedia || refMedia.isDeleted) {
           throw new AppError(404, "REFERENCE_MEDIA_NOT_FOUND", "Reference media not found");
+        }
+        const isPrivileged = hasAnyRole(req.user!.role, RoleName.ADMIN, RoleName.INVESTIGATOR);
+        if (!isPrivileged && refMedia.userId !== req.user!.id) {
+          throw new AppError(403, "FORBIDDEN", "Not authorized to compare against this reference media item");
         }
         referenceSha = refMedia.sha256Hash.toLowerCase();
       }
@@ -186,8 +232,14 @@ verificationRouter.post(
           ? "Submitted file digest matches reference SHA-256 byte-for-byte."
           : "Content modification detected: SHA-256 digest differs from reference.";
       } else {
+        const isPrivilegedLookup = hasAnyRole(req.user!.role, RoleName.ADMIN, RoleName.INVESTIGATOR);
         const knownRef = await prisma.mediaHash.findFirst({
-          where: { sha256Hash: submittedSha },
+          where: isPrivilegedLookup
+            ? { sha256Hash: submittedSha }
+            : {
+                sha256Hash: submittedSha,
+                OR: [{ userId: req.user!.id }, { isTrustedReference: true }],
+              },
           orderBy: { createdAt: "asc" },
         });
         if (knownRef) {
@@ -237,15 +289,24 @@ verificationRouter.post(
 verificationRouter.get("/history", requireAuth, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const isPrivileged = hasAnyRole(req.user!.role, RoleName.ADMIN, RoleName.INVESTIGATOR);
-    const items = await prisma.verification.findMany({
-      where: isPrivileged ? {} : { userId: req.user!.id },
-      include: {
-        media: { select: { id: true, originalFilename: true, modality: true } },
-      },
-      orderBy: { createdAt: "desc" },
-      take: 100,
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 50, maxLimit: 100 });
+    const where = isPrivileged ? {} : { userId: req.user!.id };
+    const [items, total] = await Promise.all([
+      prisma.verification.findMany({
+        where,
+        include: {
+          media: { select: { id: true, originalFilename: true, modality: true } },
+        },
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: limit,
+      }),
+      prisma.verification.count({ where }),
+    ]);
+    res.json({
+      verifications: items,
+      pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
     });
-    res.json({ verifications: items });
   } catch (err) {
     next(err);
   }

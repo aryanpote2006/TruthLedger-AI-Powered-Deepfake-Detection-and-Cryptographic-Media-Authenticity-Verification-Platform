@@ -8,9 +8,13 @@ import { requireAuth, requireRoles } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import { checkAiServiceHealth } from "../services/aiClient";
 import { recordAuditLog } from "../services/auditService";
+import { getLastReconciliationSummary } from "../services/blockchainReconciliation";
 import { getBlockchainHealth } from "../services/blockchainService";
 import { checkSmtpHealth } from "../services/emailService";
+import { testN8nConnection } from "../services/n8nService";
+import { dispatchNotification } from "../services/notificationService";
 import { getRedisAndQueueStatus } from "../services/queueService";
+import { maskRpcUrl, parsePagination } from "../utils/securityHelpers";
 
 export const adminRouter = Router();
 
@@ -29,8 +33,15 @@ adminRouter.get("/dashboard", async (_req: Request, res: Response, next: NextFun
       totalVerifications,
       totalBlockchainRecords,
       confirmedBlockchainRecords,
+      pendingBlockchainRecords,
+      failedBlockchainRecords,
+      lastVerifiedBlockchain,
+      recentBlockchainErrors,
       totalReports,
       totalCases,
+      notificationsTotal,
+      notificationsSent,
+      notificationsFailed,
       recentAnalyses,
       recentAuditLogs,
     ] = await Promise.all([
@@ -44,8 +55,35 @@ adminRouter.get("/dashboard", async (_req: Request, res: Response, next: NextFun
       prisma.verification.count(),
       prisma.blockchainRecord.count(),
       prisma.blockchainRecord.count({ where: { status: "CONFIRMED" } }),
+      prisma.blockchainRecord.count({
+        where: { status: { in: ["PENDING", "SUBMITTED", "CONFIRMING", "UNKNOWN"] } },
+      }),
+      prisma.blockchainRecord.count({
+        where: { status: { in: ["FAILED", "REVERTED", "MISMATCH", "REORGED"] } },
+      }),
+      prisma.blockchainRecord.findFirst({
+        where: { lastVerifiedAt: { not: null } },
+        orderBy: { lastVerifiedAt: "desc" },
+        select: { id: true, sha256Hash: true, lastVerifiedAt: true, verificationStatus: true },
+      }),
+      prisma.blockchainRecord.findMany({
+        where: { errorMessage: { not: null } },
+        orderBy: { updatedAt: "desc" },
+        take: 10,
+        select: {
+          id: true,
+          sha256Hash: true,
+          status: true,
+          failureCode: true,
+          errorMessage: true,
+          updatedAt: true,
+        },
+      }),
       prisma.report.count(),
       prisma.investigationCase.count(),
+      prisma.notification.count(),
+      prisma.notification.count({ where: { emailStatus: "SENT" } }),
+      prisma.notification.count({ where: { emailStatus: "FAILED" } }),
       prisma.analysis.findMany({
         take: 10,
         orderBy: { createdAt: "desc" },
@@ -61,12 +99,17 @@ adminRouter.get("/dashboard", async (_req: Request, res: Response, next: NextFun
       }),
     ]);
 
+    const statusCounts = new Map(analysesByStatus.map((s) => [s.status, s._count._all]));
+
     res.json({
       stats: {
-        users: { total: totalUsers, suspended: suspendedUsers },
+        users: { total: totalUsers, active: totalUsers - suspendedUsers, suspended: suspendedUsers },
         media: { total: totalMedia },
         analyses: {
           total: totalAnalyses,
+          completed: statusCounts.get("COMPLETED") ?? 0,
+          pending: (statusCounts.get("PENDING") ?? 0) + (statusCounts.get("QUEUED") ?? 0) + (statusCounts.get("PROCESSING") ?? 0),
+          failed: statusCounts.get("FAILED") ?? 0,
           byStatus: analysesByStatus.map((x) => ({ status: x.status, count: x._count._all })),
           byModality: analysesByModality.map((x) => ({ modality: x.modality, count: x._count._all })),
           byPrediction: analysesByPrediction.map((x) => ({
@@ -75,9 +118,22 @@ adminRouter.get("/dashboard", async (_req: Request, res: Response, next: NextFun
           })),
         },
         verifications: { total: totalVerifications },
-        blockchain: { total: totalBlockchainRecords, confirmed: confirmedBlockchainRecords },
+        blockchain: {
+          total: totalBlockchainRecords,
+          confirmed: confirmedBlockchainRecords,
+          pending: pendingBlockchainRecords,
+          failed: failedBlockchainRecords,
+          lastVerified: lastVerifiedBlockchain,
+          lastReconciliation: getLastReconciliationSummary(),
+          recentErrors: recentBlockchainErrors,
+        },
         reports: { total: totalReports },
         cases: { total: totalCases },
+        notifications: {
+          total: notificationsTotal,
+          sent: notificationsSent,
+          failed: notificationsFailed,
+        },
       },
       recentAnalyses,
       recentAuditLogs,
@@ -87,26 +143,40 @@ adminRouter.get("/dashboard", async (_req: Request, res: Response, next: NextFun
   }
 });
 
-adminRouter.get("/users", async (_req: Request, res: Response, next: NextFunction) => {
+adminRouter.get("/users", async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const users = await prisma.user.findMany({
-      orderBy: { createdAt: "desc" },
-      select: {
-        id: true,
-        email: true,
-        fullName: true,
-        emailVerified: true,
-        isSuspended: true,
-        suspensionReason: true,
-        isServiceAccount: true,
-        twoFactorEnabled: true,
-        lastLoginAt: true,
-        createdAt: true,
-        role: { select: { id: true, name: true } },
-        _count: { select: { media: true, analyses: true, reports: true } },
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 50, maxLimit: 100 });
+    const [users, total] = await Promise.all([
+      prisma.user.findMany({
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: limit,
+        select: {
+          id: true,
+          email: true,
+          fullName: true,
+          emailVerified: true,
+          isSuspended: true,
+          suspensionReason: true,
+          isServiceAccount: true,
+          twoFactorEnabled: true,
+          lastLoginAt: true,
+          createdAt: true,
+          role: { select: { id: true, name: true } },
+          _count: { select: { media: true, analyses: true, reports: true } },
+        },
+      }),
+      prisma.user.count(),
+    ]);
+    res.json({
+      users,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
       },
     });
-    res.json({ users });
   } catch (err) {
     next(err);
   }
@@ -124,10 +194,17 @@ adminRouter.patch("/users/:id/role", async (req: Request, res: Response, next: N
       throw new AppError(404, "ROLE_NOT_FOUND", "Role not found");
     }
 
-    const updated = await prisma.user.update({
-      where: { id: targetUser.id },
-      data: { roleId: roleRecord.id },
-      select: { id: true, email: true, fullName: true, role: { select: { name: true } } },
+    const updated = await prisma.$transaction(async (tx) => {
+      const nextUser = await tx.user.update({
+        where: { id: targetUser.id },
+        data: { roleId: roleRecord.id, tokenValidAfter: new Date() },
+        select: { id: true, email: true, fullName: true, role: { select: { name: true } } },
+      });
+      await tx.refreshToken.updateMany({
+        where: { userId: targetUser.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      return nextUser;
     });
 
     await recordAuditLog({
@@ -164,8 +241,9 @@ adminRouter.patch("/users/:id/suspend", async (req: Request, res: Response, next
       data: {
         isSuspended: body.suspended,
         suspensionReason: body.suspended ? body.reason || "Suspended by administrator" : null,
+        ...(body.suspended ? { tokenValidAfter: new Date() } : {}),
       },
-      select: { id: true, email: true, isSuspended: true, suspensionReason: true },
+      select: { id: true, email: true, fullName: true, isSuspended: true, suspensionReason: true },
     });
 
     if (body.suspended) {
@@ -184,6 +262,27 @@ adminRouter.patch("/users/:id/suspend", async (req: Request, res: Response, next
       ipAddress: req.ip,
       details: { reason: body.reason },
     });
+
+    await dispatchNotification({
+      userId: updated.id,
+      userEmail: updated.email,
+      type: body.suspended ? "ACCOUNT_SUSPENDED" : "ACCOUNT_RESTORED",
+      category: "SECURITY",
+      preferenceKey: "securityAlerts",
+      mandatorySecurity: true,
+      title: body.suspended ? "Security Notice: Account Suspended" : "Account Status Restored",
+      message: body.suspended
+        ? `Your account was suspended (${updated.suspensionReason}).`
+        : "Your TruthLedger account suspension has been lifted.",
+      emailTemplate: {
+        kind: "security_alert",
+        fullName: updated.fullName,
+        eventSummary: body.suspended
+          ? `Account Suspended: ${updated.suspensionReason}`
+          : "Account Suspension Lifted",
+        actionTimeIso: new Date().toISOString(),
+      },
+    }).catch(() => undefined);
 
     res.json({ user: updated });
   } catch (err) {
@@ -208,14 +307,45 @@ adminRouter.get("/roles", async (_req: Request, res: Response, next: NextFunctio
 
 adminRouter.get("/audit-logs", async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const actionFilter = req.query.action ? String(req.query.action) : undefined;
-    const logs = await prisma.auditLog.findMany({
-      where: actionFilter ? { action: { contains: actionFilter, mode: "insensitive" } } : {},
-      include: { actor: { select: { email: true, fullName: true } } },
-      orderBy: { createdAt: "desc" },
-      take: 200,
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 50, maxLimit: 200 });
+    const actionFilter = req.query.action ? String(req.query.action).trim() : undefined;
+    const statusFilter = req.query.status ? String(req.query.status).trim().toUpperCase() : undefined;
+    const q = req.query.q ? String(req.query.q).trim().slice(0, 120) : undefined;
+
+    const where = {
+      ...(actionFilter ? { action: { contains: actionFilter, mode: "insensitive" as const } } : {}),
+      ...(statusFilter ? { status: statusFilter } : {}),
+      ...(q
+        ? {
+            OR: [
+              { action: { contains: q, mode: "insensitive" as const } },
+              { resourceType: { contains: q, mode: "insensitive" as const } },
+              { resourceId: { contains: q, mode: "insensitive" as const } },
+            ],
+          }
+        : {}),
+    };
+
+    const [logs, total] = await Promise.all([
+      prisma.auditLog.findMany({
+        where,
+        include: { actor: { select: { email: true, fullName: true } } },
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: limit,
+      }),
+      prisma.auditLog.count({ where }),
+    ]);
+
+    res.json({
+      auditLogs: logs,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
     });
-    res.json({ auditLogs: logs });
   } catch (err) {
     next(err);
   }
@@ -223,27 +353,48 @@ adminRouter.get("/audit-logs", async (req: Request, res: Response, next: NextFun
 
 adminRouter.get("/system-health", async (_req: Request, res: Response, next: NextFunction) => {
   try {
+    const dbStart = Date.now();
     const dbCheck = await prisma.$queryRaw`SELECT 1 as ok`
-      .then(() => ({ connected: true }))
+      .then(() => ({ connected: true, latencyMs: Date.now() - dbStart }))
       .catch((err: unknown) => ({
         connected: false,
+        latencyMs: Date.now() - dbStart,
         error: err instanceof Error ? err.message : String(err),
       }));
 
-    const [redisQueues, aiService, blockchain, smtp] = await Promise.all([
+    const ragStart = Date.now();
+    const ragCheck = axios
+      .get(`${env.ragServiceUrl}/health`, { timeout: 3000, proxy: false })
+      .then((r) => ({ connected: r.data?.status === "ok", latencyMs: Date.now() - ragStart }))
+      .catch((err: unknown) => ({
+        connected: false,
+        latencyMs: Date.now() - ragStart,
+        error: err instanceof Error ? err.message : String(err),
+      }));
+
+    const [redisQueues, aiService, blockchain, smtp, rag, n8n] = await Promise.all([
       getRedisAndQueueStatus(),
       checkAiServiceHealth(),
       getBlockchainHealth(),
       checkSmtpHealth(),
+      ragCheck,
+      testN8nConnection(),
     ]);
 
     res.json({
       timestamp: new Date().toISOString(),
+      expressApi: {
+        connected: true,
+        uptimeSeconds: Math.round(process.uptime()),
+        memoryRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+      },
       database: dbCheck,
       redisQueues,
       aiService,
       blockchain,
       smtp,
+      rag,
+      n8n: { connected: n8n.connected, status: n8n.status, error: n8n.error ?? null },
     });
   } catch (err) {
     next(err);
@@ -252,11 +403,19 @@ adminRouter.get("/system-health", async (_req: Request, res: Response, next: Nex
 
 adminRouter.get("/models", async (_req: Request, res: Response, next: NextFunction) => {
   try {
-    const [dbModels, aiHealth] = await Promise.all([
+    const [dbModels, aiHealth, aiModelsResp] = await Promise.all([
       prisma.aIModel.findMany({ orderBy: { modality: "asc" } }),
       checkAiServiceHealth(),
+      axios
+        .get(`${env.aiServiceUrl}/internal/models`, {
+          headers: { "X-Internal-API-Key": env.internalAiApiKey },
+          timeout: 3000,
+          proxy: false,
+        })
+        .then((r) => r.data)
+        .catch(() => null),
     ]);
-    res.json({ dbModels, liveAiService: aiHealth });
+    res.json({ dbModels, liveAiService: aiHealth, liveModelsTelemetry: aiModelsResp });
   } catch (err) {
     next(err);
   }
@@ -267,7 +426,7 @@ adminRouter.post("/models/unload", async (req: Request, res: Response, next: Nex
     const resp = await axios.post(
       `${env.aiServiceUrl}/internal/models/unload`,
       {},
-      { headers: { "X-Internal-API-Key": env.internalAiApiKey }, timeout: 5000 }
+      { headers: { "X-Internal-API-Key": env.internalAiApiKey }, timeout: 5000, proxy: false }
     );
     await recordAuditLog({
       actorUserId: req.user!.id,
@@ -302,7 +461,7 @@ adminRouter.get("/config", async (_req: Request, res: Response) => {
         enabled: env.blockchainEnabled,
         network: env.blockchainNetwork,
         chainId: env.blockchainChainId,
-        rpcUrl: env.blockchainRpcUrl,
+        rpcUrl: maskRpcUrl(env.blockchainRpcUrl),
       },
       integrations: {
         n8nEnabled: env.n8nEnabled,

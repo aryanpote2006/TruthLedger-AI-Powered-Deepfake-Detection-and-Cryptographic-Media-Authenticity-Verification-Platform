@@ -1,3 +1,4 @@
+import { UnrecoverableError } from "bullmq";
 import {
   AnalysisStatus,
   MediaModality,
@@ -7,10 +8,13 @@ import {
   UncertaintyStatus,
 } from "@prisma/client";
 import { prisma } from "../db/prisma";
-import { invokeAiAnalysis } from "../services/aiClient";
-import { sendMail } from "../services/emailService";
+import { invokeAiAnalysis, PermanentAiError } from "../services/aiClient";
 import { dispatchN8nWorkflow } from "../services/n8nService";
+import { dispatchNotification } from "../services/notificationService";
+import { stripSensitiveForensicFields } from "../utils/forensicPrivacy";
+import { sha256FileStream } from "../utils/crypto";
 import { logger } from "../utils/logger";
+import { persistForensicsFromPayload } from "./forensicsProcessor";
 
 function mapPrediction(raw: unknown): PredictionLabel {
   const s = String(raw || "").toUpperCase();
@@ -30,6 +34,8 @@ function mapUncertainty(raw: unknown): UncertaintyStatus {
 export async function processAnalysisJob(params: {
   analysisId: string;
   correlationId?: string;
+  detectorProfile?: string;
+  rethrowTransient?: boolean;
 }) {
   const analysis = await prisma.analysis.findUnique({
     where: { id: params.analysisId },
@@ -37,7 +43,7 @@ export async function processAnalysisJob(params: {
   });
 
   if (!analysis) {
-    throw new Error(`Analysis ${params.analysisId} not found`);
+    throw new UnrecoverableError(`Analysis ${params.analysisId} not found`);
   }
 
   await prisma.analysis.update({
@@ -50,27 +56,74 @@ export async function processAnalysisJob(params: {
   });
 
   try {
-    const aiResult = await invokeAiAnalysis({
-      modality: analysis.modality,
-      filePath: analysis.media.storagePath,
-      originalFilename: analysis.media.originalFilename,
-      correlationId: params.correlationId,
-    });
-
-    if (aiResult.status === "FAILED") {
-      return prisma.analysis.update({
+    const verifiedDiskSha = await sha256FileStream(analysis.media.storagePath);
+    if (verifiedDiskSha !== analysis.media.sha256Hash) {
+      const mismatchMsg = "Source evidence SHA-256 on disk does not match ingested fingerprint.";
+      await prisma.analysis.update({
         where: { id: analysis.id },
         data: {
           status: AnalysisStatus.FAILED,
           prediction: PredictionLabel.UNSUPPORTED,
           uncertaintyStatus: UncertaintyStatus.UNSUPPORTED,
           progress: 100,
-          errorMessage: String(aiResult.error || "AI pipeline rejected invalid media"),
+          errorMessage: mismatchMsg,
+          completedAt: new Date(),
+        },
+      });
+      throw new UnrecoverableError(mismatchMsg);
+    }
+
+    const aiResult = await invokeAiAnalysis({
+      modality: analysis.modality,
+      filePath: analysis.media.storagePath,
+      originalFilename: analysis.media.originalFilename,
+      correlationId: params.correlationId,
+      detectorProfile: params.detectorProfile,
+    });
+
+    if (aiResult.status === "FAILED") {
+      const errCode = String(aiResult.error_code || "AI_ANALYSIS_FAILED");
+      const errMsg = String(aiResult.error || "AI pipeline rejected invalid media");
+      const isTransientAiFailure =
+        errCode === "MODEL_UNAVAILABLE" || errCode === "INFERENCE_TIMEOUT";
+      if (params.rethrowTransient && isTransientAiFailure) {
+        throw new Error(errMsg);
+      }
+      const updatedFailed = await prisma.analysis.update({
+        where: { id: analysis.id },
+        data: {
+          status: AnalysisStatus.FAILED,
+          prediction: PredictionLabel.UNSUPPORTED,
+          uncertaintyStatus: UncertaintyStatus.UNSUPPORTED,
+          progress: 100,
+          errorMessage: errMsg,
           rawResultJson: aiResult as Prisma.InputJsonValue,
           completedAt: new Date(),
         },
         include: { media: true, findings: true, aiModel: true },
       });
+      await dispatchNotification({
+        userId: analysis.userId,
+        userEmail: analysis.user.email,
+        type: "ANALYSIS_FAILED",
+        category: "ANALYSIS",
+        preferenceKey: "analysisFailed",
+        title: `Analysis Failed: ${analysis.media.originalFilename}`,
+        message: `${analysis.modality} inference could not complete: ${errMsg}`,
+        eventKey: `analysis-failed-${analysis.id}`,
+        metadata: { analysisId: analysis.id, mediaId: analysis.mediaId, errorCode: errCode },
+        emailTemplate: {
+          kind: "analysis_failed",
+          filename: analysis.media.originalFilename,
+          modality: analysis.modality,
+          analysisId: analysis.id,
+          reason: errMsg,
+        },
+      }).catch(() => undefined);
+      if (params.rethrowTransient) {
+        throw new UnrecoverableError(errMsg);
+      }
+      return updatedFailed;
     }
 
     const modelName = String(aiResult.model_name || `truthledger-${analysis.modality.toLowerCase()}`);
@@ -87,7 +140,9 @@ export async function processAnalysisJob(params: {
         modality: analysis.modality,
         architecture:
           analysis.modality === MediaModality.IMAGE
-            ? "ViTForImageClassification"
+            ? modelName.toLowerCase().includes("ai-vs-human")
+              ? "SiglipForImageClassification"
+              : "ViTForImageClassification"
             : analysis.modality === MediaModality.VIDEO
               ? "VideoMAEForVideoClassification"
               : "Wav2Vec2ForSequenceClassification",
@@ -106,16 +161,18 @@ export async function processAnalysisJob(params: {
       },
     });
 
-    // Update media forensics snapshot non-destructively
+    // Persist sanitized Media snapshot + full role-gated ForensicRecord row cleanly
     if (aiResult.forensics && typeof aiResult.forensics === "object") {
       const f = aiResult.forensics as Record<string, unknown>;
-      await prisma.media.update({
-        where: { id: analysis.mediaId },
-        data: {
-          forensicsJson: f as Prisma.InputJsonValue,
-          metadataInconsistencies: (f.observations || []) as Prisma.InputJsonValue,
-        },
+      await persistForensicsFromPayload({
+        mediaId: analysis.mediaId,
+        userId: analysis.userId,
+        analysisId: analysis.id,
+        modality: analysis.modality,
+        originalSha256: analysis.media.sha256Hash,
+        rawForensics: f,
       });
+      aiResult.forensics = stripSensitiveForensicFields(f);
     }
 
     const indicators = Array.isArray(aiResult.indicators)
@@ -169,23 +226,28 @@ export async function processAnalysisJob(params: {
       });
     });
 
-    // In-app + SMTP + n8n Workflow A notification (never passes raw private media file)
-    await prisma.notification.create({
-      data: {
-        userId: analysis.userId,
-        type: "ANALYSIS_COMPLETED",
-        channel: "IN_APP",
-        title: `Analysis Completed: ${analysis.media.originalFilename}`,
-        message: `Result: ${prediction} (${uncertaintyStatus}), Confidence: ${confidence ?? "N/A"}. Probabilistic AI indicator only.`,
-        metadataJson: { analysisId: analysis.id, prediction, confidence },
-        sentAt: new Date(),
+    // In-app + BullMQ/SMTP + n8n Workflow A notification (respects user preferences & never attaches raw private media)
+    await dispatchNotification({
+      userId: analysis.userId,
+      userEmail: analysis.user.email,
+      type: "ANALYSIS_COMPLETED",
+      category: "ANALYSIS",
+      preferenceKey: "analysisCompleted",
+      title: `Analysis Completed: ${analysis.media.originalFilename}`,
+      message: `Result: ${prediction} (${uncertaintyStatus}), Confidence: ${confidence ?? "N/A"}. Probabilistic AI indicator only.`,
+      eventKey: `analysis-completed-${analysis.id}`,
+      metadata: { analysisId: analysis.id, prediction, confidence },
+      forceDirectEmail: true,
+      emailTemplate: {
+        kind: "analysis_completed",
+        filename: analysis.media.originalFilename,
+        modality: analysis.modality,
+        analysisId: analysis.id,
+        sha256Hash: analysis.media.sha256Hash,
+        prediction,
+        uncertaintyStatus,
+        confidence,
       },
-    });
-
-    await sendMail({
-      to: analysis.user.email,
-      subject: `[TruthLedger] Analysis Complete: ${analysis.media.originalFilename}`,
-      text: `Your ${analysis.modality} analysis (${analysis.id}) is complete.\nPrediction: ${prediction} (${uncertaintyStatus})\nConfidence: ${confidence ?? "N/A"}\nSHA-256: ${analysis.media.sha256Hash}\n\nNote: AI classification is probabilistic and does not prove authenticity with 100% certainty.`,
     });
 
     await dispatchN8nWorkflow({
@@ -215,17 +277,17 @@ export async function processAnalysisJob(params: {
         select: { id: true, email: true },
       });
       for (const staff of admins) {
-        await prisma.notification.create({
-          data: {
-            userId: staff.id,
-            type: "SUSPICIOUS_MEDIA_ALERT",
-            channel: "IN_APP",
-            title: `Suspicious Media Alert (${analysis.modality})`,
-            message: `Analysis ${analysis.id} flagged ${analysis.media.originalFilename} as potential synthetic media (confidence ${confidence}). Requires human review.`,
-            metadataJson: { analysisId: analysis.id, mediaId: analysis.mediaId, confidence },
-            sentAt: new Date(),
-          },
-        });
+        await dispatchNotification({
+          userId: staff.id,
+          userEmail: staff.email,
+          type: "SUSPICIOUS_MEDIA_ALERT",
+          category: "SECURITY",
+          mandatorySecurity: true,
+          title: `Suspicious Media Alert (${analysis.modality})`,
+          message: `Analysis ${analysis.id} flagged ${analysis.media.originalFilename} as potential synthetic media (confidence ${confidence}). Requires human review.`,
+          eventKey: `suspicious-alert-${analysis.id}-${staff.id}`,
+          metadata: { analysisId: analysis.id, mediaId: analysis.mediaId, confidence },
+        }).catch(() => undefined);
       }
 
       await dispatchN8nWorkflow({
@@ -247,8 +309,44 @@ export async function processAnalysisJob(params: {
 
     return updated;
   } catch (err) {
+    if (err instanceof UnrecoverableError) {
+      throw err;
+    }
     const errMsg = err instanceof Error ? err.message : String(err);
     logger.error("analysis_job_failed", { analysisId: analysis.id, error: errMsg });
+    if (params.rethrowTransient) {
+      if (err instanceof PermanentAiError) {
+        await prisma.analysis.update({
+          where: { id: analysis.id },
+          data: {
+            status: AnalysisStatus.FAILED,
+            errorMessage: errMsg,
+            completedAt: new Date(),
+          },
+        });
+        await dispatchNotification({
+          userId: analysis.userId,
+          userEmail: analysis.user.email,
+          type: "ANALYSIS_FAILED",
+          category: "ANALYSIS",
+          preferenceKey: "analysisFailed",
+          title: `Analysis Failed: ${analysis.media.originalFilename}`,
+          message: `${analysis.modality} inference halted: ${errMsg}`,
+          eventKey: `analysis-failed-${analysis.id}`,
+          metadata: { analysisId: analysis.id, mediaId: analysis.mediaId },
+          emailTemplate: {
+            kind: "analysis_failed",
+            filename: analysis.media.originalFilename,
+            modality: analysis.modality,
+            analysisId: analysis.id,
+            reason: errMsg,
+          },
+        }).catch(() => undefined);
+        throw new UnrecoverableError(errMsg);
+      }
+      // Transient transport / AI service unavailability triggers BullMQ retry + backoff
+      throw err;
+    }
     return prisma.analysis.update({
       where: { id: analysis.id },
       data: {

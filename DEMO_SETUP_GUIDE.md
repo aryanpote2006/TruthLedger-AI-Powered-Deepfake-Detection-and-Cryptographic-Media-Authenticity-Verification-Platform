@@ -10,26 +10,42 @@
 
 ## First-Time Database Configuration
 1. Ensure `.env` exists at the repository root (copied from `.env.example`).
-2. Set `DATABASE_URL` in `.env` with your local PostgreSQL password:
+2. Set `DATABASE_URL` in `.env` with your local PostgreSQL password (using `?schema=truthledger_app` keeps any pre-existing `public` schema data untouched):
    ```env
-   DATABASE_URL=postgresql://postgres:YOUR_LOCAL_PASSWORD@127.0.0.1:5432/truthledger?schema=public
+   DATABASE_URL=postgresql://postgres:YOUR_LOCAL_PASSWORD@127.0.0.1:5432/truthledger?schema=truthledger_app
    ```
-3. Create the `truthledger` database if not already created, then run migrations and seed data:
+3. Run the automated setup script (or run Prisma generate, validate, migrate, and seed manually):
    ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\setup-postgres.ps1
+   npm --prefix backend run prisma:validate
    npm --prefix backend run prisma:generate
    npm --prefix backend run prisma:migrate -- --name init
    npm --prefix backend run prisma:seed
    ```
 
 ## Local Blockchain Deployment (Hardhat)
-1. Start the local Hardhat node:
+1. `scripts/start-truthledger.ps1` automatically launches Hardhat (`127.0.0.1:8545`) when port 8545 is free and deploys `TruthLedgerRegistry.sol` to `blockchain/deployments/localhost.json`.
+2. To run Hardhat manually:
    ```powershell
    npm --prefix blockchain run node
-   ```
-2. Deploy `TruthLedgerRegistry.sol` and copy the local deployer key & address into `.env`:
-   ```powershell
    npm --prefix blockchain run deploy:local
    ```
+3. Set `BLOCKCHAIN_SIGNER_PRIVATE_KEY` in your local untracked `.env` to a funded local Hardhat development account key (TruthLedger refuses the well-known Hardhat test mnemonic outside `hardhat-local` development mode and always fails closed if unconfigured).
+
+## Running Automated Verification Suites
+```powershell
+npm --prefix backend run build
+npm --prefix backend test
+npm --prefix frontend test
+npm --prefix frontend run build
+npm --prefix blockchain test
+npm --prefix mcp-server test
+$env:HF_HUB_OFFLINE = '1'
+D:\TruthLedgerData\venv\Scripts\python.exe -m ruff check ai-service rag-service
+D:\TruthLedgerData\venv\Scripts\python.exe -m mypy --ignore-missing-imports ai-service/app ai-service/models ai-service/pipelines
+D:\TruthLedgerData\venv\Scripts\python.exe -m pytest ai-service/tests -v
+D:\TruthLedgerData\venv\Scripts\python.exe -m pytest rag-service/tests -v
+```
 
 ## Automated One-Command Startup & Shutdown
 Start all TruthLedger services (WSL2 Redis keep-alive, Mailpit, FastAPI AI, RAG service, Hardhat, Express API, BullMQ workers, n8n if installed, Vite React UI):

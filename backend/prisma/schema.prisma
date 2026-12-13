@@ -50,9 +50,14 @@ enum VerificationStatus {
 
 enum BlockchainStatus {
   PENDING
+  SUBMITTED
+  CONFIRMING
   CONFIRMED
   FAILED
+  REVERTED
   MISMATCH
+  UNKNOWN
+  REORGED
 }
 
 enum CaseStatus {
@@ -107,9 +112,14 @@ model User {
   isSuspended        Boolean             @default(false)
   suspensionReason   String?
   isServiceAccount   Boolean             @default(false)
-  twoFactorEnabled   Boolean             @default(false)
-  twoFactorSecretEnc String?
-  lastLoginAt        DateTime?
+  twoFactorEnabled          Boolean             @default(false)
+  twoFactorSecretEnc        String?
+  pendingTwoFactorSecretEnc String?
+  lastTotpTimeStep          String?
+  failed2faAttempts         Int                 @default(0)
+  twoFactorLockedUntil      DateTime?
+  tokenValidAfter           DateTime?
+  lastLoginAt               DateTime?
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
 
@@ -127,10 +137,12 @@ model User {
   evidenceAdded      Evidence[]
   reports            Report[]
   auditLogs          AuditLog[]
-  notifications      Notification[]
-  researchDatasets   ResearchDataset[]
+  notifications          Notification[]
+  notificationPreference NotificationPreference?
+  researchDatasets       ResearchDataset[]
   mcpExecutions      MCPExecution[]
   approvalRequests   AgentApprovalRequest[]
+  forensicRecords    ForensicRecord[]
 
   @@index([roleId])
   @@index([isSuspended])
@@ -153,6 +165,7 @@ model RefreshToken {
   @@index([userId])
   @@index([familyId])
   @@index([expiresAt])
+  @@index([userId, revokedAt, expiresAt])
 }
 
 model RecoveryCode {
@@ -213,6 +226,7 @@ model Media {
   blockchainRecords BlockchainRecord[]
   evidence          Evidence[]
   reports           Report[]
+  forensicRecords   ForensicRecord[]
 
   @@index([userId])
   @@index([sha256Hash])
@@ -293,6 +307,7 @@ model Analysis {
   evidence           Evidence[]
   reports            Report[]
   workflowExecutions WorkflowExecution[]
+  forensicRecords    ForensicRecord[]
 
   @@index([userId])
   @@index([mediaId])
@@ -316,6 +331,47 @@ model AnalysisFinding {
   @@index([analysisId])
 }
 
+model ForensicRecord {
+  id                      String         @id @default(cuid())
+  evidenceId              String?
+  mediaId                 String
+  media                   Media          @relation(fields: [mediaId], references: [id], onDelete: Cascade)
+  userId                  String
+  user                    User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  analysisId              String?
+  analysis                Analysis?      @relation(fields: [analysisId], references: [id], onDelete: SetNull)
+  modality                MediaModality
+  status                  AnalysisStatus @default(PENDING)
+  queueJobId              String?
+  progress                Int            @default(0)
+  engineVersion           String?
+  toolVersionsJson        Json?
+  originalSha256          String
+  workingCopySha256       String?
+  originalModified        Boolean        @default(false)
+  evidenceIntegrityStatus String?
+  metadataClassification  String?
+  summaryClassification   String?
+  summaryReason           String?
+  metadataJson            Json?
+  sensitiveMetadataJson   Json?
+  indicatorsJson          Json?
+  timelineJson            Json?
+  spectrogramJson         Json?
+  limitationsJson         Json?
+  errorMessage            String?
+  startedAt               DateTime?
+  completedAt             DateTime?
+  createdAt               DateTime       @default(now())
+  updatedAt               DateTime       @updatedAt
+
+  @@index([userId])
+  @@index([mediaId])
+  @@index([analysisId])
+  @@index([status])
+  @@index([createdAt])
+}
+
 model Verification {
   id              String             @id @default(cuid())
   userId          String
@@ -332,6 +388,7 @@ model Verification {
   reports Report[]
 
   @@index([userId])
+  @@index([mediaId, createdAt])
   @@index([submittedSha256])
   @@index([createdAt])
 }
@@ -350,11 +407,21 @@ model BlockchainRecord {
   contractAddress   String
   transactionHash   String?          @unique
   blockNumber       Int?
+  blockHash         String?
   blockTimestamp    DateTime?
   registrarAddress  String?
+  gasUsed           String?
+  effectiveGasPrice String?
+  confirmations     Int?
+  eventVerified     Boolean          @default(false)
+  verificationStatus String?
+  failureCode       String?
   status            BlockchainStatus @default(PENDING)
   errorMessage      String?
+  submittedAt       DateTime?
   verifiedOnChainAt DateTime?
+  lastVerifiedAt    DateTime?
+  reconciledAt      DateTime?
   createdAt         DateTime         @default(now())
   updatedAt         DateTime         @updatedAt
 
@@ -364,6 +431,10 @@ model BlockchainRecord {
   @@index([sha256Hash])
   @@index([userId])
   @@index([status])
+  @@index([mediaId, createdAt])
+  @@index([mediaHashId])
+  @@index([status, createdAt])
+  @@index([createdAt])
 }
 
 model InvestigationCase {
@@ -384,6 +455,8 @@ model InvestigationCase {
 
   @@index([status])
   @@index([createdById])
+  @@index([assignedToId, updatedAt])
+  @@index([updatedAt])
 }
 
 model Evidence {
@@ -403,6 +476,10 @@ model Evidence {
 
   @@index([caseId])
   @@index([mediaId])
+  @@index([analysisId, collectedAt])
+  @@index([blockchainRecordId])
+  @@index([addedById])
+  @@index([collectedAt])
 }
 
 model Report {
@@ -425,9 +502,17 @@ model Report {
   forensicsSummaryJson  Json
   limitationsText       String
   pdfPath               String?
+  version               Int               @default(1)
+  status                String            @default("COMPLETED")
+  pdfSha256Hash         String?
+  fileSizeBytes         Int?
+  downloadCount         Int               @default(0)
+  lastDownloadedAt      DateTime?
   createdAt             DateTime          @default(now())
 
+  @@unique([analysisId, version])
   @@index([userId])
+  @@index([mediaId])
   @@index([analysisId])
   @@index([createdAt])
 }
@@ -450,6 +535,9 @@ model AuditLog {
   @@index([actorUserId])
   @@index([action])
   @@index([createdAt])
+  @@index([resourceType, createdAt])
+  @@index([status, createdAt])
+  @@index([correlationId])
 }
 
 model Notification {
@@ -457,16 +545,40 @@ model Notification {
   userId       String
   user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   type         String
+  category     String    @default("SYSTEM")
   channel      String    @default("IN_APP")
   title        String
   message      String
   isRead       Boolean   @default(false)
+  readAt       DateTime?
+  eventKey     String?
+  emailStatus  String?
+  emailError   String?
   metadataJson Json?
   sentAt       DateTime?
   createdAt    DateTime  @default(now())
 
+  @@unique([userId, eventKey])
   @@index([userId, isRead])
+  @@index([userId, category])
+  @@index([emailStatus])
   @@index([createdAt])
+}
+
+model NotificationPreference {
+  id                 String   @id @default(cuid())
+  userId             String   @unique
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  emailEnabled       Boolean  @default(true)
+  inAppEnabled       Boolean  @default(true)
+  analysisCompleted  Boolean  @default(true)
+  analysisFailed     Boolean  @default(true)
+  forensicsCompleted Boolean  @default(true)
+  reportReady        Boolean  @default(true)
+  blockchainUpdates  Boolean  @default(true)
+  securityAlerts     Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 }
 
 model ResearchDataset {
@@ -577,4 +689,6 @@ model AgentApprovalRequest {
   createdAt      DateTime  @default(now())
 
   @@index([status])
+  @@index([requestedById])
+  @@index([createdAt])
 }

@@ -1,0 +1,31 @@
+# TruthLedger Native Windows Caddy Reverse Proxy Configuration (Automatic Let's Encrypt TLS)
+# NO DOCKER: Run natively via caddy.exe run --config deploy/Caddyfile
+
+app.truthledger.example {
+    encode gzip zstd
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+        -Server
+    }
+
+    request_body {
+        max_size 300MB
+    }
+
+    handle /api/* {
+        reverse_proxy 127.0.0.1:5000 {
+            header_up X-Forwarded-Proto https
+        }
+    }
+
+    handle {
+        root * "C:/Users/ARYAN POTE/OneDrive/Desktop/Activity 1/frontend/dist"
+        try_files {path} /index.html
+        file_server
+    }
+}

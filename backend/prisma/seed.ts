@@ -72,65 +72,92 @@ async function main() {
       create: { name: r.name, description: r.description },
     });
     roleMap[r.name] = role.id;
-    await prisma.rolePermission.deleteMany({ where: { roleId: role.id } });
-    await prisma.rolePermission.createMany({
-      data: r.perms.map((code) => ({ roleId: role.id, permissionId: permMap[code] })),
-    });
+    const targetPermIds = r.perms.map((code) => permMap[code]);
+    await prisma.$transaction([
+      prisma.rolePermission.deleteMany({
+        where: {
+          roleId: role.id,
+          permissionId: { notIn: targetPermIds },
+        },
+      }),
+      prisma.rolePermission.createMany({
+        data: targetPermIds.map((permissionId) => ({
+          roleId: role.id,
+          permissionId,
+        })),
+        skipDuplicates: true,
+      }),
+    ]);
   }
 
-  // Seed default demo/admin accounts (non-production dev accounts)
+  // Seed default demo/admin accounts (require explicit passwords in production)
+  const isProd = process.env.NODE_ENV === "production";
+  const adminPw = process.env.SEED_ADMIN_PASSWORD || (isProd ? "" : "TruthLedgerAdmin!2026");
+  const demoPw = process.env.SEED_DEMO_PASSWORD || (isProd ? "" : "TruthLedgerDemo!2026");
+  const openClawPw = process.env.SEED_OPENCLAW_PASSWORD || (isProd ? "" : "OpenClawRestricted!2026");
+
+  if (isProd && (!adminPw || !demoPw || !openClawPw)) {
+    throw new Error("SEED_ADMIN_PASSWORD, SEED_DEMO_PASSWORD, and SEED_OPENCLAW_PASSWORD must be explicitly configured in production");
+  }
+
   const seedUsers = [
     {
       email: "admin@truthledger.local",
       fullName: "TruthLedger Admin",
       role: RoleName.ADMIN,
-      password: process.env.SEED_ADMIN_PASSWORD || "TruthLedgerAdmin!2026",
+      password: adminPw,
       isServiceAccount: false,
     },
     {
       email: "investigator@truthledger.local",
       fullName: "Forensic Investigator",
       role: RoleName.INVESTIGATOR,
-      password: process.env.SEED_DEMO_PASSWORD || "TruthLedgerDemo!2026",
+      password: demoPw,
       isServiceAccount: false,
     },
     {
       email: "researcher@truthledger.local",
       fullName: "ML Researcher",
       role: RoleName.RESEARCHER,
-      password: process.env.SEED_DEMO_PASSWORD || "TruthLedgerDemo!2026",
+      password: demoPw,
       isServiceAccount: false,
     },
     {
       email: "analyst@truthledger.local",
       fullName: "Standard Analyst",
       role: RoleName.USER,
-      password: process.env.SEED_DEMO_PASSWORD || "TruthLedgerDemo!2026",
+      password: demoPw,
       isServiceAccount: false,
     },
     {
       email: "openclaw-monitor@truthledger.local",
       fullName: "OpenClaw Restricted Monitor",
-      role: RoleName.ADMIN,
-      password: process.env.SEED_OPENCLAW_PASSWORD || "OpenClawRestricted!2026",
+      role: RoleName.RESEARCHER,
+      password: openClawPw,
       isServiceAccount: true,
     },
   ];
 
   for (const u of seedUsers) {
-    const passwordHash = await hashPassword(u.password);
-    await prisma.user.upsert({
+    const existing = await prisma.user.findUnique({
       where: { email: u.email },
-      update: {},
-      create: {
-        email: u.email,
-        fullName: u.fullName,
-        passwordHash,
-        roleId: roleMap[u.role],
-        emailVerified: true,
-        isServiceAccount: u.isServiceAccount,
-      },
+      select: { id: true },
     });
+    if (!existing) {
+      const passwordHash = await hashPassword(u.password);
+      await prisma.user.upsert({
+        where: { email: u.email },
+        update: {},
+        create: {
+          email: u.email,
+          fullName: u.fullName,
+          passwordHash,
+          roleId: roleMap[u.role],
+          emailVerified: true,
+          isServiceAccount: u.isServiceAccount,
+        },
+      });
+    }
   }
 
   // Seed AI models catalog
@@ -143,31 +170,43 @@ async function main() {
       license: "Apache-2.0",
       supportedFormats: ["JPG", "JPEG", "PNG", "WEBP"],
       knownLimitations: [
-        "Resizes inputs to 224x224 RGB; fine details in very large images may be downsampled.",
-        "Primarily trained on facial deepfake vs real photography datasets.",
+        "Evaluates 224x224 resized RGB images; fine spatial artifacts in very high-resolution images may be downsampled.",
+        "Trained primarily on facial deepfake vs real photography datasets; non-face imagery is cross-checked by general detector.",
       ],
     },
     {
-      name: "local/video-deepfake-detector (VideoMAE)",
+      name: "Ateeqq/ai-vs-human-image-detector",
+      version: "siglip-base-patch16-224-v1",
+      modality: MediaModality.IMAGE,
+      architecture: "SiglipForImageClassification",
+      license: "Apache-2.0",
+      supportedFormats: ["JPG", "JPEG", "PNG", "WEBP"],
+      knownLimitations: [
+        "Trained on general AI-vs-human imagery; model card notes higher false-positive sensitivity on web-compressed photos.",
+        "Used for general/non-portrait scene cross-checking; sharp disagreement with face detector triggers UNCERTAIN.",
+      ],
+    },
+    {
+      name: "Vansh180/VideoMae-ffc23-deepfake-detector",
       version: "videomae-base-16frames-v1",
       modality: MediaModality.VIDEO,
       architecture: "VideoMAEForVideoClassification",
-      license: "CC-BY-NC-4.0 / VideoMAE",
+      license: "MIT",
       supportedFormats: ["MP4", "MOV"],
       knownLimitations: [
-        "Samples 16-frame temporal clips at 224x224.",
+        "Trained on FaceForensics++ c23 face-cropped 16-frame clips at 224x224.",
         "Zero-face or heavily compressed clips trigger uncertainty.",
       ],
     },
     {
-      name: "facebook/wav2vec2-base (deepfake-audio-recognition)",
+      name: "deepthink8/Deeepfake-audio-Recognition",
       version: "wav2vec2-base-16khz-v1",
       modality: MediaModality.AUDIO,
       architecture: "Wav2Vec2ForSequenceClassification",
       license: "Apache-2.0",
       supportedFormats: ["WAV", "MP3", "FLAC"],
       knownLimitations: [
-        "Expects 16 kHz spoken speech; silence, music, and broadband noise are guarded as uncertain.",
+        "Expects 16 kHz spoken speech; silence, music, pure tones, and broadband noise are guarded as uncertain.",
       ],
     },
   ];
@@ -194,7 +233,19 @@ async function main() {
     });
   }
 
-  console.log("TruthLedger database seeded successfully.");
+  const [permCount, roleCount, rolePermCount, userCount, modelCount, integrationCount] =
+    await Promise.all([
+      prisma.permission.count(),
+      prisma.role.count(),
+      prisma.rolePermission.count(),
+      prisma.user.count(),
+      prisma.aIModel.count(),
+      prisma.integration.count(),
+    ]);
+
+  console.log(
+    `TruthLedger database seeded successfully (permissions=${permCount}, roles=${roleCount}, rolePermissions=${rolePermCount}, users=${userCount}, models=${modelCount}, integrations=${integrationCount}).`
+  );
 }
 
 main()

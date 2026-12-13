@@ -4,21 +4,56 @@ import { env } from "../config/env";
 
 const REDACT_KEYS = new Set([
   "password",
-  "passwordHash",
+  "passwordhash",
+  "newpassword",
   "token",
-  "refreshToken",
-  "accessToken",
+  "refreshtoken",
+  "accesstoken",
+  "resettoken",
+  "verifytoken",
   "secret",
   "authorization",
   "cookie",
+  "twofactorsecretenc",
+  "pendingtwofactorsecretenc",
+  "totpcode",
+  "recoverycode",
+  "privatekey",
+  "blockchainsignerprivatekey",
+  "apikey",
+  "internalaiapikey",
+  "n8nwebhooksecret",
 ]);
 
-function redact(obj: unknown): unknown {
+function sanitizeStringSecrets(text: string): string {
+  let out = text.replace(/\b0x[0-9a-fA-F]{64}\b/g, "[REDACTED_HEX_64]");
+  const secretValues = [
+    env.blockchainSignerPrivateKey,
+    env.jwtAccessSecret,
+    env.jwtRefreshSecret,
+    env.appEncryptionKey,
+    env.internalAiApiKey,
+    env.internalRagApiKey,
+    env.n8nWebhookSecret,
+    env.smtpPass,
+  ];
+  for (const s of secretValues) {
+    if (s && s.length >= 12) {
+      out = out.split(s).join("[REDACTED_SECRET]");
+    }
+  }
+  return out;
+}
+
+function redact(obj: unknown, seen = new WeakSet<object>()): unknown {
+  if (typeof obj === "string") return sanitizeStringSecrets(obj);
   if (!obj || typeof obj !== "object") return obj;
-  if (Array.isArray(obj)) return obj.map(redact);
+  if (seen.has(obj)) return "[Circular]";
+  seen.add(obj);
+  if (Array.isArray(obj)) return obj.map((v) => redact(v, seen));
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
-    out[k] = REDACT_KEYS.has(k.toLowerCase()) ? "[REDACTED]" : redact(v);
+    out[k] = REDACT_KEYS.has(k.toLowerCase()) ? "[REDACTED]" : redact(v, seen);
   }
   return out;
 }

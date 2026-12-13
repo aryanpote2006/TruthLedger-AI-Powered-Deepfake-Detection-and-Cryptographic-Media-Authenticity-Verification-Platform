@@ -206,7 +206,18 @@ describe.sequential("TruthLedger Database-Backed API Integration Tests", () => {
         status: "COMPLETED",
         prediction: "UNCERTAIN",
         confidence: 0.52,
+        fakeProbability: 0.48,
+        realProbability: 0.52,
         uncertaintyStatus: "UNCERTAIN",
+        uncertaintyReasons: ["No frontal face localized; probabilistic ambiguity check."],
+        deviceUsed: "cuda:0",
+        processingTimeMs: 42.5,
+        rawResultJson: {
+          model_license: "Apache-2.0",
+          supported_scope: "Human portraits & facial deepfakes",
+          gpu_peak_vram_mb: 343.55,
+          shannon_entropy: 0.9988,
+        },
         knownLimitations: ["Integration test record"],
       },
     });
@@ -218,12 +229,46 @@ describe.sequential("TruthLedger Database-Backed API Integration Tests", () => {
       .send({ analysisId: createdAnalysisId });
     expect(rptRes.status).toBe(201);
     createdReportId = rptRes.body.report.id;
+    expect(rptRes.body.report.limitationsText).not.toContain("100% Authentic");
 
     const pdfRes = await request(app)
       .get(`/api/v1/reports/${createdReportId}/download`)
-      .set("Authorization", `Bearer ${userToken}`);
+      .set("Authorization", `Bearer ${userToken}`)
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => cb(null, Buffer.concat(chunks)));
+      });
     expect(pdfRes.status).toBe(200);
     expect(pdfRes.headers["content-type"]).toContain("application/pdf");
+    const pdfBuf = pdfRes.body as Buffer;
+    expect(pdfBuf.subarray(0, 5).toString("ascii")).toBe("%PDF-");
+    expect(pdfBuf.length).toBeGreaterThan(1000);
+    expect(pdfBuf.toString("latin1")).not.toContain("100% Authentic");
+
+    // Verify a second unrelated USER cannot download or compare against another user's private media/report
+    const peerEmail = `peer_${Date.now()}@truthledger.local`;
+    await request(app).post("/api/v1/auth/register").send({
+      email: peerEmail,
+      fullName: "Unauthorized Peer",
+      password: testPassword,
+    });
+    const peerLogin = await request(app).post("/api/v1/auth/login").send({
+      email: peerEmail,
+      password: testPassword,
+    });
+    const peerToken = peerLogin.body.accessToken;
+    const unauthDownload = await request(app)
+      .get(`/api/v1/reports/${createdReportId}/download`)
+      .set("Authorization", `Bearer ${peerToken}`);
+    expect(unauthDownload.status).toBe(403);
+    const unauthCompare = await request(app)
+      .post("/api/v1/verification/compare")
+      .set("Authorization", `Bearer ${peerToken}`)
+      .send({ mediaId: uploadedMediaId });
+    expect(unauthCompare.status).toBe(403);
+    await prisma.user.deleteMany({ where: { email: peerEmail } });
   });
 
   it("allows ADMIN access to live database dashboard statistics and OpenClaw approval queue", async () => {

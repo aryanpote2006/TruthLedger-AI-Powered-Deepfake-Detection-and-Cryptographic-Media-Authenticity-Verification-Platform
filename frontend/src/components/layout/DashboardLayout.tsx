@@ -1,8 +1,11 @@
 import React, { useState } from "react";
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
   AudioLines,
+  BarChart3,
+  Bell,
   Blocks,
   Bot,
   Briefcase,
@@ -17,8 +20,10 @@ import {
   LayoutDashboard,
   Layers,
   LogOut,
+  Mail,
   Menu,
   Scale,
+  Server,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -28,6 +33,7 @@ import {
   Video,
   X,
 } from "lucide-react";
+import { api } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { RagAssistantWidget } from "@/components/rag/RagAssistantWidget";
@@ -49,9 +55,12 @@ const NAV_GROUPS: NavGroup[] = [
       { to: "/dashboard/image", label: "Image Detection", icon: ImageIcon },
       { to: "/dashboard/video", label: "Video Detection", icon: Video },
       { to: "/dashboard/audio", label: "Audio Detection", icon: AudioLines },
+      { to: "/dashboard/forensics", label: "Digital Forensics", icon: FileSearch },
       { to: "/dashboard/history", label: "Analysis History", icon: History },
       { to: "/dashboard/verifications", label: "Verification History", icon: Fingerprint },
       { to: "/dashboard/reports", label: "Reports", icon: FileText },
+      { to: "/dashboard/notifications", label: "Notifications", icon: Bell },
+      { to: "/dashboard/settings/notifications", label: "Notification Settings", icon: Mail },
       { to: "/dashboard/settings", label: "Profile & Settings", icon: Settings },
     ],
   },
@@ -59,7 +68,8 @@ const NAV_GROUPS: NavGroup[] = [
     label: "Research Lab",
     roles: ["RESEARCHER", "INVESTIGATOR", "ADMIN"],
     items: [
-      { to: "/research", label: "Research Overview", icon: FlaskConical },
+      { to: "/researcher/dashboard", label: "Research Overview", icon: FlaskConical },
+      { to: "/research/analytics", label: "Research Analytics", icon: BarChart3 },
       { to: "/research/batch", label: "Batch Analysis", icon: Layers },
       { to: "/research/datasets", label: "Dataset Management", icon: Database },
       { to: "/research/results", label: "Analysis Results", icon: Activity },
@@ -71,11 +81,13 @@ const NAV_GROUPS: NavGroup[] = [
     label: "Investigator Console",
     roles: ["INVESTIGATOR", "ADMIN"],
     items: [
-      { to: "/investigator", label: "Overview", icon: Briefcase },
+      { to: "/investigator/dashboard", label: "Overview", icon: Briefcase },
       { to: "/investigator/cases", label: "Investigation Cases", icon: Scale },
       { to: "/investigator/evidence", label: "Evidence Management", icon: FileSearch },
+      { to: "/investigator/forensics", label: "Digital Forensics Lab", icon: FileSearch },
       { to: "/investigator/verification", label: "Media Verification", icon: Fingerprint },
       { to: "/investigator/timeline", label: "Evidence Timeline", icon: History },
+      { to: "/investigator/audit-logs", label: "Audit Activity", icon: ShieldAlert },
       { to: "/investigator/reports", label: "Forensic Reports", icon: FileText },
     ],
   },
@@ -83,12 +95,16 @@ const NAV_GROUPS: NavGroup[] = [
     label: "Administration",
     roles: ["ADMIN"],
     items: [
-      { to: "/admin", label: "System Overview", icon: ShieldCheck },
+      { to: "/admin/dashboard", label: "System Overview", icon: ShieldCheck },
+      { to: "/admin/analytics", label: "Analytics", icon: BarChart3 },
+      { to: "/admin/system-health", label: "System Health", icon: Server },
       { to: "/admin/users", label: "User Management", icon: Users },
       { to: "/admin/roles", label: "Role Management", icon: ShieldAlert },
       { to: "/admin/analyses", label: "Analysis Monitoring", icon: Activity },
       { to: "/admin/models", label: "AI Model Monitoring", icon: Cpu },
       { to: "/admin/blockchain", label: "Blockchain Monitoring", icon: Blocks },
+      { to: "/admin/reports", label: "Report Monitoring", icon: FileText },
+      { to: "/admin/notifications", label: "Notification Monitor", icon: Mail },
       { to: "/admin/audit-logs", label: "Audit Logs", icon: FileSearch },
       { to: "/admin/config", label: "System Configuration", icon: Sliders },
       { to: "/admin/ai-tools", label: "Practical AI Tools", icon: Bot },
@@ -100,6 +116,14 @@ export function DashboardLayout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const { data: unreadData } = useQuery({
+    queryKey: ["notifications-unread-count"],
+    enabled: Boolean(user),
+    queryFn: async () => (await api.get("/notifications/unread-count")).data,
+    refetchInterval: 20_000,
+  });
+  const unreadCount = unreadData?.unreadCount ?? 0;
 
   const handleLogout = async () => {
     await logout();
@@ -119,6 +143,7 @@ export function DashboardLayout() {
         </Link>
         <button
           type="button"
+          aria-label="Close navigation menu"
           className="lg:hidden rounded p-1 text-slate-400 hover:bg-slate-800"
           onClick={() => setSidebarOpen(false)}
         >
@@ -139,7 +164,7 @@ export function DashboardLayout() {
                   <NavLink
                     key={item.to}
                     to={item.to}
-                    end={["/dashboard", "/research", "/investigator", "/admin"].includes(item.to)}
+                    end={["/dashboard", "/research", "/researcher/dashboard", "/investigator", "/investigator/dashboard", "/admin", "/admin/dashboard"].includes(item.to)}
                     onClick={() => setSidebarOpen(false)}
                     className={({ isActive }) =>
                       `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
@@ -194,6 +219,7 @@ export function DashboardLayout() {
           <div className="flex items-center gap-3">
             <button
               type="button"
+              aria-label="Open navigation menu"
               className="lg:hidden rounded-md p-2 text-slate-300 hover:bg-slate-800"
               onClick={() => setSidebarOpen(true)}
             >
@@ -204,6 +230,16 @@ export function DashboardLayout() {
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <Button asChild size="sm" variant="ghost" aria-label="Notifications">
+              <Link to="/dashboard/notifications" className="relative flex items-center gap-1.5">
+                <Bell className="h-4 w-4 text-cyan-400" />
+                {unreadCount > 0 && (
+                  <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
+                    {unreadCount}
+                  </Badge>
+                )}
+              </Link>
+            </Button>
             <Button asChild size="sm" variant="outline">
               <Link to="/dashboard/analyze">New Verification</Link>
             </Button>

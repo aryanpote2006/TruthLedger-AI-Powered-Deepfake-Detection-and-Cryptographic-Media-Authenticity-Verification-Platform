@@ -1,0 +1,55 @@
+{
+  "manifest_version": "1.0.0",
+  "generated_at_utc": "2026-12-13T15:54:00Z",
+  "weights_format": "safetensors",
+  "models": {
+    "IMAGE": {
+      "folder_name": "image-deepfake-detector",
+      "model_name": "dima806/deepfake_vs_real_image_detection",
+      "model_version": "vit-base-patch16-224-v1",
+      "license": "Apache-2.0",
+      "architecture": "ViTForImageClassification",
+      "weights_file": "model.safetensors",
+      "weights_sha256": "b38e7d3de2be44b224cb4cffe881a0c4b75f7283c5d4a2017fbadd58bd41fdef",
+      "weights_size_bytes": 343223968,
+      "config_sha256": "11bf93504ca2fed8f285127f407b235739873a85d4ec182939a6f8faebb62d3d",
+      "preprocessor_config_sha256": "a34861a24e781942424ad790b82bc99348404a2e64ea882de88c40905851698d"
+    },
+    "IMAGE_GENERAL": {
+      "folder_name": "ai-vs-human-image-detector",
+      "model_name": "Ateeqq/ai-vs-human-image-detector",
+      "model_version": "siglip-base-patch16-224-v1",
+      "license": "Apache-2.0",
+      "architecture": "SiglipForImageClassification",
+      "weights_file": "model.safetensors",
+      "weights_sha256": "ab0b8cad7462a047ff4e2888cb4f11b1abe568d73ce07a2649a3f1541f73675f",
+      "weights_size_bytes": 371567992,
+      "config_sha256": "4ae0303aff5c84eaeabc3721ccc931a8b2968ed8e1d1a1285159242bf2a36da0",
+      "preprocessor_config_sha256": "0540e59bcd8f44c3d097169b846c4745186805fce5a876036f3f8c6d9edfcc32"
+    },
+    "VIDEO": {
+      "folder_name": "video-deepfake-detector",
+      "model_name": "Vansh180/VideoMae-ffc23-deepfake-detector",
+      "model_version": "videomae-base-16frames-v1",
+      "license": "MIT",
+      "architecture": "VideoMAEForVideoClassification",
+      "weights_file": "model.safetensors",
+      "weights_sha256": "293c668a5d3289d3162902d8cac6687cd11551cf2358768bad126de32b6d7f29",
+      "weights_size_bytes": 344937328,
+      "config_sha256": "3f022d107fd4b4d2e848189696281f7e7cec54447016bd9632a5b91be2879163",
+      "preprocessor_config_sha256": "4bc9b255ff212041bc28127d4fa0ae1630abca52bb2d882f3e4c0b9e5b763f06"
+    },
+    "AUDIO": {
+      "folder_name": "audio-deepfake-detector",
+      "model_name": "deepthink8/Deeepfake-audio-Recognition",
+      "model_version": "wav2vec2-base-16khz-v1",
+      "license": "Apache-2.0",
+      "architecture": "Wav2Vec2ForSequenceClassification",
+      "weights_file": "model.safetensors",
+      "weights_sha256": "858de147e3a2da6b0603061386da0b518463bb365be92e6c9c8797c50d334e50",
+      "weights_size_bytes": 378302360,
+      "config_sha256": "e255226e51da3e7b11620e90fe17e1d1847694f9008275132e1bb138b55e134f",
+      "preprocessor_config_sha256": "8cdfd65ff4115423185a1512bdae100e2e0cd744f5b322417429944aaafd0827"
+    }
+  }
+}

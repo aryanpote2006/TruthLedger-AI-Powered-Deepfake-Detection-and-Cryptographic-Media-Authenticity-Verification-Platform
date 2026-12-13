@@ -1,29 +1,30 @@
 # TruthLedger Testing Report
 
-Generated: 2026-12-12  
-Environment: Native Windows + WSL2 Ubuntu (Zero Docker) | GPU: NVIDIA GeForce RTX 3050 6GB (`cuda:0`)
+Generated: 2026-12-13
+Environment: Native Windows + WSL2 Ubuntu Redis 8 (Zero Docker) | GPU: NVIDIA GeForce RTX 3050 6GB (`cuda:0`)
 
-## 1. Summary of Executed Automated Tests
+## 1. Summary of Executed Automated Tests (**99 Passed / 0 Failed / 0 Skipped**)
 
 | Suite | File / Command | Passed | Failed | Scope & Status |
 |---|---|---:|---:|---|
-| **AI Service (Image, Video, Audio, Auth)** | `pytest ai-service\tests\test_ai_service.py -v` | **16** | 0 | **PASSED** (`19.60s`) — Valid/corrupted/spoofed images, blank uncertainty, video frames/timestamps/zero-face uncertainty, audio valid/invalid/silence/noise/resampling, internal auth, VRAM unload. |
-| **Digital Forensics & Evidence Safety** | `pytest ai-service\tests\test_forensics.py -v` | **5** | 0 | **PASSED** (`11.12s`) — PNG AI metadata tags, image dimensions/EXIF, video/audio FFprobe streams, original byte SHA-256 preservation. |
-| **Blockchain Smart Contract** | `npm --prefix blockchain test` | **4** | 0 | **PASSED** (`744ms`) — Contract deploy, SHA-256 registration/verify, duplicate/zero-hash revert, mismatch comparison. |
-| **Backend Crypto, Passwords & Signatures** | `npx --prefix backend vitest run tests/security-crypto.test.ts` | **7** | 0 | **PASSED** (`108ms`) — Argon2id, AES-256-GCM 2FA secrets, recovery codes, streaming SHA-256 identical & 1-byte modified, bytes32 validation, magic-bytes, HMAC n8n signatures. |
-| **Backend API Guards & Policies** | `npx --prefix backend vitest run tests/api-guards.test.ts` | **8** | 0 | **PASSED** (`389ms`) — Helmet headers, correlation IDs, rate-limit headers, Zod validation, safe 404s, unauthenticated route guards, OpenClaw least-privilege policy. |
-| **WSL2 Redis 8 & BullMQ Queues** | `npx --prefix backend vitest run tests/queue-redis.test.ts` | **2** | 0 | **PASSED** (`35ms`) — Live WSL2 Redis 8.0.5 `PING` & BullMQ duplicate `jobId` deduplication. |
-| **MCP Server Protocol & Auth** | `npm --prefix mcp-server test` | **3** | 0 | **PASSED** (`138ms`) — Tool discovery (all 7 tools), invalid SHA-256 schema rejection, invalid token rejection. |
-| **RAG Knowledge Assistant** | `pytest rag-service\tests\test_rag_service.py -v` | **6** | 0 | **PASSED** (`29.16s`) — Ingestion, 384-d MiniLM embeddings, FAISS retrieval + citations, confidential RBAC filtering, unknown fallback, HTTP auth. |
-| **TOTAL EXECUTED & VERIFIED** | — | **51** | **0** | **51/51 meaningful automated tests passing.** |
+| **AI Service (Image, Video, Audio, Concurrency, Fallbacks, Auth)** | `pytest ai-service\tests -v` | **31** | 0 | **PASSED (`48.57s`)** — Valid/corrupted/spoofed images, WebP & transparent PNG support, EXIF mismatch & decompression-bomb guard, blank uncertainty, non-face `Ateeqq` routing + `ai_generated` profile, multi-face per-region localization, VideoMAE + tracked spatial ViT timestamps & zero-face uncertainty, Audio MP3 transcoding, silence-trimmed speech & long-clip uniform windows, silence/noise/stationary-tone guards, CUDA OOM->CPU fallback, missing-weights error, cancel timeout, single-heavy-model VRAM lease, internal auth, original byte SHA-256 preservation. |
+| **Backend Integration, Security, Ownership, Retries & Redis/BullMQ** | `npm --prefix backend test` (`vitest run`) | **50** | 0 | **PASSED (`8.40s`)** — 7 crypto/security tests (`Argon2id`, `AES-256-GCM`, streaming SHA-256, magic-bytes, bytes32, HMAC), 8 API guard tests (Helmet, correlation ID, rate-limit headers, Zod, RBAC, OpenClaw policy), 9 WSL2 Redis 8 / BullMQ queue & reconnect tests, 16 PostgreSQL DB-backed API integration tests, and 10 Phase 5 tests (`verification` 6-case ownership/hash matrix & cross-user probing block, cross-user `analyze`/`batch`/`reports`/`datasets` isolation, BullMQ transient retry vs `UnrecoverableError`, separated PDF `"No manipulation detected..."` wording, Hardhat non-local signer guard). |
+| **Frontend UI, Analysis UX & RBAC Component Suite** | `npm --prefix frontend test` (`vitest run`) | **5** | 0 | **PASSED (`7.84s`)** — Client empty/wrong-modality upload guards, Image upload + `detectorProfile` + `REAL` epistemic notice + per-face scores + blockchain unavailable notice, Audio `UNCERTAIN` alert rendering, Admin live queue worker & GPU VRAM cards, `AnalysisHistoryPage` inspection drawer + `ProtectedRoute` RBAC redirect enforcement. |
+| **Blockchain Smart Contract** | `npm --prefix blockchain test` | **4** | 0 | **PASSED (`1s`)** — Contract deploy, SHA-256 registration/verify, duplicate/zero-hash revert, mismatch comparison. |
+| **MCP Server Protocol & Auth** | `npm --prefix mcp-server test` | **3** | 0 | **PASSED (`2.99s`)** — Tool discovery (all 7 tools), invalid SHA-256 schema rejection, invalid token rejection. |
+| **RAG Knowledge Assistant** | `HF_HUB_OFFLINE=1 pytest rag-service\tests\test_rag_service.py -v` | **6** | 0 | **PASSED (`15.98s`)** — Local cached snapshot resolution, ingestion, 384-d MiniLM embeddings, FAISS retrieval + citations, confidential RBAC filtering, unknown fallback, HTTP auth. |
+| **Python Static Checks (`ai-service` & `rag-service`)** | `compileall`, `mypy --ignore-missing-imports`, `ruff check ai-service rag-service` | **All Clean** | 0 | **PASSED** — `0` ruff errors across `ai-service` and `rag-service`; `0` mypy issues across 8 `ai-service` source files. |
+| **Backend & Frontend TypeScript / Production Build** | `backend: tsc`, `frontend: tsc -b && vite build` | **All Clean** | 0 | **PASSED (`10.86s` Vite bundle)** — Strict TypeScript compilation + Vite production bundle cleanly built. |
 
-## 2. Live Service & End-to-End Probes Executed
-- **CUDA Dataset Benchmarks (`ai-service/eval_benchmark.py`):** 60 images (`86.96%` decided accuracy; `100%` on face-deepfake split), 22 videos (`66.67%` decided accuracy; `45.45%` uncertain), 72 audio clips (`81.36%` decided accuracy) in `115.78s` on `cuda:0`.
-- **Live Hardhat Node (`8545`):** Deployed `TruthLedgerRegistry` (`0x5FbDB2315678afecb367f032d93F642f64180aa3`), mined real `registerFingerprint` tx (`0x61222df...`, Block 2), verified `EXISTS: true` on-chain.
-- **Live FastAPI AI (`8000`) & RAG (`8100`) HTTP:** Authenticated multipart image upload returned `200 FAKE cuda:0 0.9995`; RAG query returned `200 True 3` citations (`9` docs / `79` chunks indexed).
-- **Live Mailpit (`1025`/`8025`):** Sent SMTP message and verified `MAILPIT_MESSAGES: 1` via HTTP API.
-- **Live n8n Workflow Execution (`5678`):** Installed `n8n 2.50.9` on `D:\TruthLedgerData\n8n_runtime`, imported & published all 3 TruthLedger workflows, and verified live webhook execution (`POST /webhook/truthledger/suspicious-media-alert` -> `200 {"ok":true,"alertCreated":true,"eventId":"n8n-live-1"}`).
-- **Compiled Production Servers:** `backend/dist/server.js` (`GET /api/openapi.json` -> `200`, `/api/docs/` -> `200`) and `frontend/dist` Vite preview (`200`).
-
-## 3. Blocked Tests Awaiting External Prerequisite
-- **PostgreSQL Database Integration Suite (`backend/tests/api-integration.test.ts` — 12 DB-backed tests + `mcp-server/src/client-demo.ts`):** **BLOCKED** pending local PostgreSQL 18 credentials in `.env` (`DATABASE_URL` currently has `YOUR_POSTGRES_PASSWORD`) so `prisma migrate dev` and `prisma db seed` can populate the `truthledger` database.
+## 2. Live Full-Stack Service & End-to-End Verification Executed
+- **Automated Startup & Shutdown (`scripts/start-truthledger.ps1` / `stop-truthledger.ps1`):** All **9** runtime probes passed `[UP]` (`Frontend :5173`, `Express API :5000`, `FastAPI AI :8000`, `RAG :8100`, `Mailpit :8025`, `Hardhat :8545` + `TruthLedgerRegistry` deploy, `n8n :5678`, `WSL2 Redis 8 :6379` 2ms latency, `6` BullMQ workers ready) and shut down cleanly without touching external processes.
+- **Live E2E Workflow Suite (`e2e_live_verify.py`, `E2E_ALL_PASSED=TRUE`):**
+  - **Image E2E (`test_1_10856.jpg`):** `upload=61.7ms`, queue-to-done `3,125.8ms` (`ai_ms=2,290.09ms`), `COMPLETED`, `REAL`, `cuda:0`, `343.55 MB` peak VRAM; non-face `indep_FAKE_1.jpg` (`ai_generated` profile) classified `FAKE` via `Ateeqq/ai-vs-human-image-detector`.
+  - **Video E2E (`FAKE__celebdf_v2_..._0000.mp4`):** queue-to-done `10,182.9ms` (`ai_ms=9,682.90ms`), `COMPLETED`, `FAKE`, `672.49 MB` peak VRAM.
+  - **Audio E2E (`alexlicuriceanu_FAKE__001_000083.800.wav`):** queue-to-done `5,111.1ms` (`ai_ms=4,857.03ms`), `COMPLETED`, `FAKE`.
+  - **Failed Worker Workflow (Corrupted JPEG):** Queue worker marked DB `Analysis` `status=FAILED`, `prediction=UNSUPPORTED`, halting retries via `UnrecoverableError` cleanly.
+  - **SHA-256 & Cross-User Isolation:** `MATCHED`, `MISMATCH`, owner-only hash/analysis/report checks returning `403` for unauthorized callers and non-admin callers on `/api/v1/admin/*`.
+  - **Live Hardhat Transaction Mining & Verification:** Registered fresh digest (`tx=0x372771e50ca6597d...`, `block=#2`, `chainId=31337`), confirmed duplicate check (`alreadyRegistered: true`), verified on-chain `exists: true` and unknown-hash `exists: false`, and tested `/blockchain/transaction/:id` ownership (`403`).
+  - **7-Section Forensic PDF Verification:** Generated & downloaded `5,185`-byte `%PDF-` in `120.1ms`; decoded decompressed PDF stream text verifying separated AI / SHA-256 / Forensics / Blockchain sections, `"no manipulation detected by the configured models within the available evidence; absence of detected manipulation does not establish authenticity."`, and zero occurrences of `"100% Authentic"`.
+  - **Live Admin Telemetry & RAG:** `/admin/system-health` reported `totalWorkers: 6`, `blockchain: hardhat-local`, `GPU: NVIDIA GeForce RTX 3050 6GB Laptop GPU` (`369.8 / 6143.5 MB`); `/rag/query` returned `4` grounded citations.
+- **CUDA Dataset Benchmarks (`ai-service/eval_benchmark.py`):** Deduplicated `85` unique images (`94.64%` decided / `0` FP / `0.9217` ROC-AUC overall; `97.87%` decided / `0.9986` ROC-AUC on face domain `auto`; `100.0%` decided on `face` profile), `22` unique videos (`100.0%` decided / `40.91%` overall / `0.9339` ROC-AUC / `59.09%` uncertain), `72` unique audio clips (`89.29%` decided / `69.44%` overall / `0.8897` ROC-AUC; `93.62%` decided / `0.9452` ROC-AUC on `56` English clips vs `37.50%` on `16` multilingual `CSALT`). See [AI_MODEL_DOCUMENTATION.md](./AI_MODEL_DOCUMENTATION.md).

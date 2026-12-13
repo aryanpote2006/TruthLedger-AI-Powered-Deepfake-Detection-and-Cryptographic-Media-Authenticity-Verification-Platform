@@ -10,10 +10,25 @@ import { hasAnyRole, requireAuth } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import { uploadRateLimiter } from "../middleware/rateLimit";
 import { recordAuditLog } from "../services/auditService";
+import { dispatchNotification } from "../services/notificationService";
 import { sha256FileStream } from "../utils/crypto";
 import { detectMagicSignature } from "../utils/magicBytes";
+import {
+  assertContainedFile,
+  hasControlOrNullByte,
+  parsePagination,
+  sanitizeFilename,
+} from "../utils/securityHelpers";
 
 export const mediaRouter = Router();
+
+const SAFE_DISK_EXTS = new Set([
+  ".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp",
+  ".mp4", ".mov", ".mkv", ".avi", ".webm",
+  ".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus",
+]);
+
+const DANGEROUS_DOUBLE_EXT = /\.(exe|dll|bat|cmd|ps1|sh|php|phtml|jsp|asp|aspx|cgi|svg|html|htm|js|vbs|msi)\./i;
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
@@ -22,13 +37,25 @@ const storage = multer.diskStorage({
     cb(null, dir);
   },
   filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase().slice(0, 12).replace(/[^a-z0-9.]/g, "");
-    cb(null, `${crypto.randomUUID()}${ext}`);
+    const ext = path.extname(sanitizeFilename(file.originalname)).toLowerCase();
+    const safeExt = SAFE_DISK_EXTS.has(ext) ? ext : ".bin";
+    cb(null, `${crypto.randomUUID()}${safeExt}`);
   },
 });
 
 const upload = multer({
   storage,
+  fileFilter: (_req, file, cb) => {
+    if (!file.originalname || hasControlOrNullByte(file.originalname)) {
+      cb(new AppError(400, "INVALID_FILENAME", "Filename contains illegal control or null characters"));
+      return;
+    }
+    if (DANGEROUS_DOUBLE_EXT.test(file.originalname)) {
+      cb(new AppError(400, "UNSAFE_FILENAME", "Disallowed multi-extension script or executable filename"));
+      return;
+    }
+    cb(null, true);
+  },
   limits: {
     fileSize: 250 * 1024 * 1024, // 250 MB ceiling (video)
     files: 1,
@@ -76,7 +103,7 @@ mediaRouter.post(
       }
 
       const sig = await detectMagicSignature(uploadedPath, req.file.originalname);
-      if (!sig.valid || !sig.modality) {
+      if (!sig.valid || !sig.modality || sig.decoderSupported === false) {
         await fs.promises.unlink(uploadedPath).catch(() => undefined);
         throw new AppError(
           415,
@@ -108,9 +135,10 @@ mediaRouter.post(
         });
       }
 
+      const safeName = sanitizeFilename(req.file.originalname);
       const stat = await fs.promises.stat(uploadedPath);
       const basicForensics = {
-        fileName: path.basename(req.file.originalname),
+        fileName: safeName,
         detectedMime: sig.detectedMime,
         claimedExtension,
         fileSizeBytes: size,
@@ -123,7 +151,7 @@ mediaRouter.post(
         const created = await tx.media.create({
           data: {
             userId: req.user!.id,
-            originalFilename: path.basename(req.file!.originalname),
+            originalFilename: safeName,
             storagePath: uploadedPath,
             modality: sig.modality!,
             detectedMime: sig.detectedMime,
@@ -157,6 +185,16 @@ mediaRouter.post(
         details: { modality: media.modality, sha256Hash, size },
       });
 
+      await dispatchNotification({
+        userId: req.user!.id,
+        type: "UPLOAD_COMPLETED",
+        category: "ANALYSIS",
+        title: `Upload Verified: ${media.originalFilename}`,
+        message: `${media.modality} stored in private vault. SHA-256: ${sha256Hash.slice(0, 16)}...`,
+        eventKey: `media-uploaded-${media.id}`,
+        metadata: { mediaId: media.id, modality: media.modality, sha256Hash },
+      }).catch(() => undefined);
+
       res.status(201).json({ media: serializeMedia(media) });
     } catch (err) {
       if (uploadedPath && fs.existsSync(uploadedPath)) {
@@ -170,6 +208,7 @@ mediaRouter.post(
 mediaRouter.get("/", requireAuth, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const isPrivileged = hasAnyRole(req.user!.role, RoleName.ADMIN, RoleName.INVESTIGATOR);
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 50, maxLimit: 100 });
     const modalityParam = req.query.modality ? String(req.query.modality).toUpperCase() : undefined;
     const where: Prisma.MediaWhereInput = {
       isDeleted: false,
@@ -179,13 +218,20 @@ mediaRouter.get("/", requireAuth, async (req: Request, res: Response, next: Next
         : {}),
     };
 
-    const items = await prisma.media.findMany({
-      where,
-      orderBy: { createdAt: "desc" },
-      take: 100,
-    });
+    const [items, total] = await Promise.all([
+      prisma.media.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: limit,
+      }),
+      prisma.media.count({ where }),
+    ]);
 
-    res.json({ media: items.map(serializeMedia) });
+    res.json({
+      media: items.map(serializeMedia),
+      pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    });
   } catch (err) {
     next(err);
   }
@@ -196,8 +242,8 @@ mediaRouter.get("/:id", requireAuth, async (req: Request, res: Response, next: N
     const item = await prisma.media.findUnique({
       where: { id: String(req.params.id) },
       include: {
-        analyses: { orderBy: { createdAt: "desc" } },
-        blockchainRecords: { orderBy: { createdAt: "desc" } },
+        analyses: { orderBy: { createdAt: "desc" }, take: 50 },
+        blockchainRecords: { orderBy: { createdAt: "desc" }, take: 25 },
       },
     });
     if (!item || item.isDeleted) {
@@ -229,13 +275,11 @@ mediaRouter.get("/:id/preview", requireAuth, async (req: Request, res: Response,
       throw new AppError(403, "FORBIDDEN", "Not authorized to stream private evidence");
     }
 
-    if (!fs.existsSync(item.storagePath)) {
-      throw new AppError(404, "FILE_MISSING", "Evidence file missing from private storage");
-    }
-
+    const { resolved } = assertContainedFile(item.storagePath, env.mediaStorageDir);
+    res.setHeader("Cache-Control", "private, no-store, no-cache, must-revalidate");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Content-Type", item.detectedMime);
-    res.sendFile(path.resolve(item.storagePath));
+    res.sendFile(resolved);
   } catch (err) {
     next(err);
   }

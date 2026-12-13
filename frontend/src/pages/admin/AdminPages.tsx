@@ -22,26 +22,31 @@ export function AdminOverviewPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-white">Admin System Overview</h1>
-        <p className="text-sm text-slate-400">Real-time database statistics, service health, and BullMQ queue telemetry.</p>
+        <p className="text-sm text-slate-400">Real-time database statistics, 9-service infrastructure health, notifications, and BullMQ telemetry.</p>
       </div>
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card><CardHeader><CardDescription>Users (Suspended)</CardDescription><CardTitle className="text-2xl text-cyan-300">{s.users?.total ?? 0} ({s.users?.suspended ?? 0})</CardTitle></CardHeader></Card>
-        <Card><CardHeader><CardDescription>Media / Analyses</CardDescription><CardTitle className="text-2xl text-emerald-300">{s.media?.total ?? 0} / {s.analyses?.total ?? 0}</CardTitle></CardHeader></Card>
-        <Card><CardHeader><CardDescription>Blockchain Confirmed</CardDescription><CardTitle className="text-2xl text-amber-300">{s.blockchain?.confirmed ?? 0} / {s.blockchain?.total ?? 0}</CardTitle></CardHeader></Card>
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <Card><CardHeader><CardDescription>Users (Active / Suspended)</CardDescription><CardTitle className="text-2xl text-cyan-300">{s.users?.total ?? 0} ({s.users?.active ?? 0} / {s.users?.suspended ?? 0})</CardTitle></CardHeader></Card>
+        <Card><CardHeader><CardDescription>Media / Completed / Failed</CardDescription><CardTitle className="text-2xl text-emerald-300">{s.media?.total ?? 0} / {s.analyses?.completed ?? 0} / {s.analyses?.failed ?? 0}</CardTitle></CardHeader></Card>
+        <Card><CardHeader><CardDescription>Blockchain Confirmed / Failed</CardDescription><CardTitle className="text-2xl text-amber-300">{s.blockchain?.confirmed ?? 0} / {s.blockchain?.failed ?? 0}</CardTitle></CardHeader></Card>
         <Card><CardHeader><CardDescription>Reports / Cases</CardDescription><CardTitle className="text-2xl text-white">{s.reports?.total ?? 0} / {s.cases?.total ?? 0}</CardTitle></CardHeader></Card>
+        <Card><CardHeader><CardDescription>Notifications (Sent / Failed)</CardDescription><CardTitle className="text-2xl text-cyan-200">{s.notifications?.total ?? 0} ({s.notifications?.sent ?? 0} / {s.notifications?.failed ?? 0})</CardTitle></CardHeader></Card>
       </div>
 
-      <div className="grid gap-4 md:grid-cols-5">
+      <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-9">
         {[
+          ["Express API", health?.expressApi?.connected],
           ["PostgreSQL 18", health?.database?.connected],
           ["WSL2 Redis 8", health?.redisQueues?.redisConnected],
+          ["BullMQ Workers", (health?.redisQueues?.totalWorkers ?? 0) > 0],
           ["FastAPI AI", health?.aiService?.reachable],
-          ["Blockchain RPC", health?.blockchain?.connected],
+          ["RAG Service", health?.rag?.connected],
+          ["Hardhat RPC", health?.blockchain?.connected],
           ["Mailpit SMTP", health?.smtp?.reachable],
+          ["n8n", health?.n8n?.connected],
         ].map(([name, ok]) => (
           <Card key={String(name)}>
-            <CardHeader className="p-4">
-              <div className="text-xs text-slate-400">{name}</div>
+            <CardHeader className="p-3">
+              <div className="text-[11px] text-slate-400 truncate">{name}</div>
               <Badge className="w-fit mt-1" variant={ok ? "success" : "danger"}>
                 {ok ? "CONNECTED" : "OFFLINE"}
               </Badge>
@@ -52,18 +57,35 @@ export function AdminOverviewPage() {
 
       {health?.redisQueues?.queues && (
         <Card>
-          <CardHeader><CardTitle className="text-base">BullMQ Queue Monitor</CardTitle></CardHeader>
+          <CardHeader>
+            <div className="flex items-center justify-between">
+              <CardTitle className="text-base">BullMQ Queue &amp; Worker Monitor</CardTitle>
+              <Badge variant={(health.redisQueues.totalWorkers ?? 0) > 0 ? "success" : "warning"}>
+                Active Workers: {health.redisQueues.totalWorkers ?? 0}
+              </Badge>
+            </div>
+          </CardHeader>
           <CardContent className="p-0 overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-800 bg-slate-900/80 text-slate-400">
-                <tr><th className="p-3">Queue</th><th className="p-3">Waiting</th><th className="p-3">Active</th><th className="p-3">Completed</th><th className="p-3">Failed</th></tr>
+                <tr>
+                  <th className="p-3">Queue</th>
+                  <th className="p-3">Workers</th>
+                  <th className="p-3">Waiting</th>
+                  <th className="p-3">Active</th>
+                  <th className="p-3">Delayed</th>
+                  <th className="p-3">Completed</th>
+                  <th className="p-3">Failed</th>
+                </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
                 {Object.entries(health.redisQueues.queues).map(([qName, counts]: [string, any]) => (
                   <tr key={qName}>
                     <td className="p-3 font-medium">{qName}</td>
+                    <td className="p-3 text-cyan-300">{counts.workers ?? 0}</td>
                     <td className="p-3">{counts.waiting}</td>
                     <td className="p-3">{counts.active}</td>
+                    <td className="p-3">{counts.delayed ?? 0}</td>
                     <td className="p-3 text-emerald-300">{counts.completed}</td>
                     <td className="p-3 text-rose-300">{counts.failed}</td>
                   </tr>
@@ -200,10 +222,53 @@ export function AdminModelsMonitoringPage() {
       {data?.liveAiService && (
         <Card>
           <CardHeader><CardTitle className="text-base">FastAPI AI Runtime</CardTitle></CardHeader>
-          <CardContent className="text-xs text-slate-300 space-y-1">
+          <CardContent className="text-xs text-slate-300 space-y-2">
             <div>Status: <Badge variant={data.liveAiService.reachable ? "success" : "danger"}>{data.liveAiService.status}</Badge></div>
             <div>Active Modality in VRAM: {data.liveAiService.activeModality || "None (Idle)"}</div>
-            {data.liveAiService.gpu && <pre className="mt-2 rounded bg-slate-950 p-3">{JSON.stringify(data.liveAiService.gpu, null, 2)}</pre>}
+            {data.liveAiService.gpu && (
+              <div className="grid gap-3 sm:grid-cols-4 pt-1">
+                <div className="rounded border border-slate-800 bg-slate-950 p-3">
+                  <div className="text-slate-400">GPU Accelerator</div>
+                  <div className="font-semibold text-white truncate">
+                    {String(data.liveAiService.gpu.device_name || (data.liveAiService.gpu.cuda_available ? "CUDA Device" : "CPU Fallback"))}
+                  </div>
+                </div>
+                <div className="rounded border border-slate-800 bg-slate-950 p-3">
+                  <div className="text-slate-400">VRAM Allocated / Total</div>
+                  <div className="font-semibold text-cyan-300">
+                    {data.liveAiService.gpu.vram_allocated_mb ?? 0} MB / {data.liveAiService.gpu.vram_total_mb ?? "—"} MB
+                  </div>
+                </div>
+                <div className="rounded border border-slate-800 bg-slate-950 p-3">
+                  <div className="text-slate-400">VRAM Reserved</div>
+                  <div className="font-semibold text-amber-300">
+                    {data.liveAiService.gpu.vram_reserved_mb ?? 0} MB
+                  </div>
+                </div>
+                <div className="rounded border border-slate-800 bg-slate-950 p-3">
+                  <div className="text-slate-400">Max Peak Recorded</div>
+                  <div className="font-semibold text-emerald-300">
+                    {Math.max(
+                      0,
+                      ...((data.liveModelsTelemetry?.models || []).map((m: any) => Number(m.last_peak_vram_mb || 0)))
+                    )} MB
+                  </div>
+                </div>
+              </div>
+            )}
+            {Array.isArray(data.liveModelsTelemetry?.models) && (
+              <div className="grid gap-3 md:grid-cols-2 pt-2">
+                {data.liveModelsTelemetry.models.map((m: any) => (
+                  <div key={m.modality} className="rounded border border-slate-800 bg-slate-950/70 p-3 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-white">{m.modality}: {m.model_name}</span>
+                      <Badge variant={m.loaded_in_memory ? "success" : "neutral"}>{m.loaded_in_memory ? "LOADED" : "UNLOADED"}</Badge>
+                    </div>
+                    <div className="text-slate-400">License: {m.license} • Peak VRAM: {m.last_peak_vram_mb ? `${m.last_peak_vram_mb} MB` : "—"}</div>
+                  </div>
+                ))}
+              </div>
+            )}
           </CardContent>
         </Card>
       )}
@@ -212,6 +277,10 @@ export function AdminModelsMonitoringPage() {
 }
 
 export function AdminBlockchainMonitoringPage() {
+  const qc = useQueryClient();
+  const [reconResult, setReconResult] = useState<any>(null);
+  const [reconLoading, setReconLoading] = useState(false);
+
   const { data: health } = useQuery({
     queryKey: ["blockchain-status"],
     queryFn: async () => (await api.get("/blockchain/status")).data,
@@ -220,32 +289,79 @@ export function AdminBlockchainMonitoringPage() {
     queryKey: ["blockchain-records"],
     queryFn: async () => (await api.get("/blockchain/records")).data.records,
   });
+  const { data: dashData } = useQuery({
+    queryKey: ["admin-dashboard-chain"],
+    queryFn: async () => (await api.get("/admin/dashboard")).data.stats?.blockchain,
+  });
+
+  const handleReconcile = async () => {
+    setReconLoading(true);
+    try {
+      const res = await api.post("/blockchain/reconcile");
+      setReconResult(res.data.summary);
+      void qc.invalidateQueries({ queryKey: ["blockchain-records"] });
+      void qc.invalidateQueries({ queryKey: ["admin-dashboard-chain"] });
+    } finally {
+      setReconLoading(false);
+    }
+  };
 
   return (
     <div className="space-y-5">
-      <h1 className="text-2xl font-bold text-white">Blockchain Registry Monitoring</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold text-white">Blockchain Registry Monitoring</h1>
+        <Button size="sm" variant="secondary" onClick={handleReconcile} disabled={reconLoading}>
+          {reconLoading ? "Reconciling..." : "Reconcile Chain & DB"}
+        </Button>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-4 text-xs">
+        <Card><CardHeader className="pb-2"><CardDescription>Total Records</CardDescription><CardTitle className="text-xl text-cyan-300">{dashData?.total ?? (records || []).length}</CardTitle></CardHeader></Card>
+        <Card><CardHeader className="pb-2"><CardDescription>Confirmed On-Chain</CardDescription><CardTitle className="text-xl text-emerald-300">{dashData?.confirmed ?? 0}</CardTitle></CardHeader></Card>
+        <Card><CardHeader className="pb-2"><CardDescription>Pending / Confirming</CardDescription><CardTitle className="text-xl text-amber-300">{dashData?.pending ?? 0}</CardTitle></CardHeader></Card>
+        <Card><CardHeader className="pb-2"><CardDescription>Failed / Reverted / Mismatch</CardDescription><CardTitle className="text-xl text-rose-300">{dashData?.failed ?? 0}</CardTitle></CardHeader></Card>
+      </div>
+
       <Card>
         <CardHeader><CardTitle className="text-base">Smart Contract Network Status</CardTitle></CardHeader>
-        <CardContent className="text-xs space-y-1 text-slate-300">
-          <div>Connection: <Badge variant={health?.connected ? "success" : "danger"}>{health?.connected ? "CONNECTED" : "OFFLINE"}</Badge></div>
-          <div>Network: {health?.network} (Chain {health?.chainId})</div>
+        <CardContent className="text-xs space-y-1.5 text-slate-300">
+          <div className="flex flex-wrap items-center gap-2">
+            Connection: <Badge variant={health?.connected ? "success" : "danger"}>{health?.connected ? "CONNECTED" : health?.errorCode || "OFFLINE"}</Badge>
+            {health?.isLocalDevelopmentChain && <Badge variant="warning">Local Hardhat Dev (Not Public Chain)</Badge>}
+            {health?.contractPaused && <Badge variant="danger">CONTRACT PAUSED</Badge>}
+          </div>
+          <div>Environment: {health?.networkEnvironmentLabel || `${health?.network} (Chain ${health?.chainId})`}</div>
           <div>Contract: <span className="font-mono">{health?.contractAddress || "Not deployed"}</span></div>
           <div>Block Number: {health?.blockNumber ?? "—"} • Total Registered: {health?.totalRegistered ?? "—"}</div>
+          {dashData?.lastVerified?.lastVerifiedAt && (
+            <div className="text-slate-400">
+              Last Verification: {new Date(dashData.lastVerified.lastVerifiedAt).toLocaleString()} ({dashData.lastVerified.verificationStatus})
+            </div>
+          )}
+          {health?.error && <div className="text-rose-300">RPC Note: {health.error}</div>}
+          {reconResult && (
+            <div className="mt-2 rounded border border-cyan-500/30 bg-cyan-500/10 p-2 text-cyan-200">
+              Reconciliation Checked: {reconResult.checkedCount} • Recovered: {reconResult.recoveredConfirmed} • Reverted: {reconResult.markedReverted} • Mismatches: {reconResult.mismatchesDetected}
+            </div>
+          )}
         </CardContent>
       </Card>
+
       <Card>
         <CardContent className="p-0 overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-800 bg-slate-900/80 text-slate-400">
-              <tr><th className="p-3">Status</th><th className="p-3">SHA-256</th><th className="p-3">Tx Hash</th><th className="p-3">Block</th></tr>
+              <tr><th className="p-3">Status</th><th className="p-3">Event</th><th className="p-3">SHA-256</th><th className="p-3">Tx Hash</th><th className="p-3">Block</th><th className="p-3">Gas</th></tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
               {(records || []).map((r: any) => (
                 <tr key={r.id}>
-                  <td className="p-3"><Badge variant={r.status === "CONFIRMED" ? "success" : "danger"}>{r.status}</Badge></td>
+                  <td className="p-3"><Badge variant={r.status === "CONFIRMED" ? "success" : ["PENDING", "SUBMITTED", "CONFIRMING"].includes(r.status) ? "warning" : "danger"}>{r.status}</Badge></td>
+                  <td className="p-3">{r.eventVerified ? "Verified" : r.failureCode || "Unverified"}</td>
                   <td className="p-3 font-mono">{shortHash(r.sha256Hash, 10)}</td>
-                  <td className="p-3 font-mono">{shortHash(r.transactionHash, 10)}</td>
+                  <td className="p-3 font-mono">{r.transactionHash ? shortHash(r.transactionHash, 10) : "—"}</td>
                   <td className="p-3">{r.blockNumber ?? "—"}</td>
+                  <td className="p-3 font-mono">{r.gasUsed ?? "—"}</td>
                 </tr>
               ))}
             </tbody>
@@ -257,35 +373,71 @@ export function AdminBlockchainMonitoringPage() {
 }
 
 export function AdminAuditLogsPage() {
+  const [page, setPage] = useState(1);
   const [filter, setFilter] = useState("");
-  const { data: logs } = useQuery({
-    queryKey: ["admin-audit-logs", filter],
-    queryFn: async () => (await api.get("/admin/audit-logs", { params: filter ? { action: filter } : {} })).data.auditLogs,
+  const [statusFilter, setStatusFilter] = useState("");
+  const { data: logsResp } = useQuery({
+    queryKey: ["admin-audit-logs", page, filter, statusFilter],
+    queryFn: async () =>
+      (
+        await api.get("/admin/audit-logs", {
+          params: {
+            page,
+            limit: 30,
+            ...(filter.trim() ? { q: filter.trim() } : {}),
+            ...(statusFilter ? { status: statusFilter } : {}),
+          },
+        })
+      ).data,
   });
+  const logs = logsResp?.auditLogs || [];
+  const pagination = logsResp?.pagination || { page: 1, totalPages: 1, total: logs.length };
+
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold text-white">Security Audit Logs</h1>
-        <input
-          className="h-9 rounded-md border border-slate-700 bg-slate-950 px-3 text-xs"
-          placeholder="Filter by action..."
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-        />
+        <div className="flex flex-wrap gap-2">
+          <input
+            aria-label="Filter audit logs"
+            className="h-9 rounded-md border border-slate-700 bg-slate-950 px-3 text-xs"
+            placeholder="Search action or resource..."
+            value={filter}
+            onChange={(e) => {
+              setPage(1);
+              setFilter(e.target.value);
+            }}
+          />
+          <select
+            aria-label="Filter audit status"
+            className="h-9 rounded-md border border-slate-700 bg-slate-950 px-2 text-xs"
+            value={statusFilter}
+            onChange={(e) => {
+              setPage(1);
+              setStatusFilter(e.target.value);
+            }}
+          >
+            <option value="">All Statuses</option>
+            <option value="SUCCESS">SUCCESS</option>
+            <option value="FAILURE">FAILURE</option>
+            <option value="BLOCKED">BLOCKED</option>
+          </select>
+        </div>
       </div>
       <Card>
         <CardContent className="p-0 overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-800 bg-slate-900/80 text-slate-400">
-              <tr><th className="p-3">Time</th><th className="p-3">Actor</th><th className="p-3">Action</th><th className="p-3">Resource</th><th className="p-3">Status</th></tr>
+              <tr><th className="p-3">Time</th><th className="p-3">Actor</th><th className="p-3">Action</th><th className="p-3">Resource</th><th className="p-3">Correlation</th><th className="p-3">Status</th></tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {(logs || []).map((l: any) => (
+              {logs.map((l: any) => (
                 <tr key={l.id}>
                   <td className="p-3 text-slate-400">{new Date(l.createdAt).toLocaleString()}</td>
                   <td className="p-3">{l.actor?.email || l.actorType}</td>
                   <td className="p-3 font-mono text-cyan-300">{l.action}</td>
                   <td className="p-3">{l.resourceType}</td>
+                  <td className="p-3 font-mono text-slate-500">{l.correlationId ? l.correlationId.slice(0, 8) : "—"}</td>
                   <td className="p-3"><Badge variant={l.status === "SUCCESS" ? "success" : "danger"}>{l.status}</Badge></td>
                 </tr>
               ))}
@@ -293,6 +445,13 @@ export function AdminAuditLogsPage() {
           </table>
         </CardContent>
       </Card>
+      <div className="flex items-center justify-between text-xs text-slate-400">
+        <span>Page {pagination.page} of {pagination.totalPages} ({pagination.total} total)</span>
+        <div className="flex gap-2">
+          <Button size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>Previous</Button>
+          <Button size="sm" variant="outline" disabled={page >= pagination.totalPages} onClick={() => setPage((p) => p + 1)}>Next</Button>
+        </div>
+      </div>
     </div>
   );
 }

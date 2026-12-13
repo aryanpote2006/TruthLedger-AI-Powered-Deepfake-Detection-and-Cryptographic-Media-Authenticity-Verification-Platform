@@ -13,8 +13,11 @@ export interface N8nEventPayload {
 }
 
 export function signN8nPayload(bodyJson: string): string {
+  if (!env.n8nWebhookSecret) {
+    throw new Error("N8N_WEBHOOK_SECRET is required to sign n8n payloads");
+  }
   return crypto
-    .createHmac("sha256", env.n8nWebhookSecret || "unconfigured")
+    .createHmac("sha256", env.n8nWebhookSecret)
     .update(bodyJson)
     .digest("hex");
 }

@@ -55,13 +55,75 @@ export function errorHandler(
     return;
   }
 
-  if (err && typeof err === "object" && "code" in err && (err as { code?: string }).code === "LIMIT_FILE_SIZE") {
-    res.status(413).json({
+  if (err instanceof SyntaxError && "status" in err && (err as { status?: number }).status === 400) {
+    res.status(400).json({
       error: {
-        code: "FILE_TOO_LARGE",
-        message: "Uploaded file exceeds permitted size limit",
+        code: "INVALID_JSON",
+        message: "Malformed JSON request payload",
         correlationId: req.correlationId,
       },
+    });
+    return;
+  }
+
+  if (err && typeof err === "object" && "type" in err && (err as { type?: string }).type === "entity.too.large") {
+    res.status(413).json({
+      error: {
+        code: "PAYLOAD_TOO_LARGE",
+        message: "Request body exceeds allowed size limit",
+        correlationId: req.correlationId,
+      },
+    });
+    return;
+  }
+
+  if (err && typeof err === "object" && "name" in err && (err as { name?: string }).name === "MulterError") {
+    const mCode = (err as { code?: string }).code;
+    if (mCode === "LIMIT_FILE_SIZE") {
+      res.status(413).json({
+        error: {
+          code: "FILE_TOO_LARGE",
+          message: "Uploaded file exceeds permitted size limit",
+          correlationId: req.correlationId,
+        },
+      });
+      return;
+    }
+    res.status(400).json({
+      error: {
+        code: "UPLOAD_VALIDATION_ERROR",
+        message: "Multipart upload rejected by server constraints",
+        correlationId: req.correlationId,
+      },
+    });
+    return;
+  }
+
+  if (err && typeof err === "object" && "name" in err && (err as { name?: string }).name === "PrismaClientKnownRequestError") {
+    const pCode = (err as { code?: string }).code;
+    if (pCode === "P2025") {
+      res.status(404).json({
+        error: { code: "NOT_FOUND", message: "Requested record was not found", correlationId: req.correlationId },
+      });
+      return;
+    }
+    if (pCode === "P2002") {
+      res.status(409).json({
+        error: { code: "CONFLICT", message: "Resource already exists or violates uniqueness constraint", correlationId: req.correlationId },
+      });
+      return;
+    }
+    if (pCode === "P2003") {
+      res.status(400).json({
+        error: { code: "INVALID_REFERENCE", message: "Referenced record does not exist", correlationId: req.correlationId },
+      });
+      return;
+    }
+  }
+
+  if (err && typeof err === "object" && "name" in err && (err as { name?: string }).name === "PrismaClientValidationError") {
+    res.status(400).json({
+      error: { code: "VALIDATION_ERROR", message: "Invalid query parameters", correlationId: req.correlationId },
     });
     return;
   }

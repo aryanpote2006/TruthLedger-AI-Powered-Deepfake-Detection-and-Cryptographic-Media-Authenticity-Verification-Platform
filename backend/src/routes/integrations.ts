@@ -7,6 +7,7 @@ import { env } from "../config/env";
 import { prisma } from "../db/prisma";
 import { requireAuth, requireRoles } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
+import { ragRateLimiter } from "../middleware/rateLimit";
 import { recordAuditLog } from "../services/auditService";
 import { sendMail } from "../services/emailService";
 import {
@@ -138,11 +139,13 @@ integrationsRouter.post(
       const rawSig = req.header("X-TruthLedger-Signature") || "";
       const rawToken = req.header("X-N8N-Webhook-Secret") || "";
       const bodyStr = JSON.stringify(req.body || {});
-      const expectedSig = signN8nPayload(bodyStr);
+      const hasSecret = Boolean(env.n8nWebhookSecret && env.n8nWebhookSecret.length > 0);
+      const expectedSig = hasSecret ? signN8nPayload(bodyStr) : "";
 
       const authValid =
-        (env.n8nWebhookSecret && rawToken && safeTimingEqual(rawToken, env.n8nWebhookSecret)) ||
-        (rawSig && safeTimingEqual(rawSig, expectedSig));
+        hasSecret &&
+        ((Boolean(rawToken) && safeTimingEqual(rawToken, env.n8nWebhookSecret)) ||
+          (Boolean(rawSig) && safeTimingEqual(rawSig, expectedSig)));
 
       if (!authValid) {
         throw new AppError(401, "INVALID_WEBHOOK_SIGNATURE", "Invalid n8n webhook authentication");
@@ -311,6 +314,7 @@ integrationsRouter.get(
 integrationsRouter.post(
   "/rag/query",
   requireAuth,
+  ragRateLimiter,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { question, topK } = z
@@ -373,7 +377,20 @@ integrationsRouter.get(
                 { allowedRoles: { has: req.user!.role } },
               ],
             },
+        take: 100,
         orderBy: { title: "asc" },
+        select: {
+          id: true,
+          title: true,
+          category: true,
+          isConfidential: true,
+          allowedRoles: true,
+          sha256Hash: true,
+          chunkCount: true,
+          indexedAt: true,
+          updatedAt: true,
+          ...(isAdmin ? { sourcePath: true } : {}),
+        },
       });
       res.json({ documents: docs });
     } catch (err) {
@@ -386,7 +403,7 @@ integrationsRouter.post(
   "/rag/ingest",
   requireAuth,
   requireRoles(RoleName.ADMIN),
-  async (_req: Request, res: Response, next: NextFunction) => {
+  async (req: Request, res: Response, next: NextFunction) => {
     try {
       const resp = await axios.post(
         `${env.ragServiceUrl}/internal/rag/ingest`,
@@ -396,6 +413,13 @@ integrationsRouter.post(
           timeout: 120000,
         }
       );
+      await recordAuditLog({
+        actorUserId: req.user!.id,
+        action: "RAG_CORPUS_REINGESTED",
+        resourceType: "RAG",
+        correlationId: req.correlationId,
+        ipAddress: req.ip,
+      });
       res.json(resp.data);
     } catch (err) {
       next(err);
@@ -528,8 +552,20 @@ integrationsRouter.patch(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { decision } = z.object({ decision: z.enum(["APPROVED", "REJECTED"]) }).parse(req.body);
-      const updated = await prisma.agentApprovalRequest.update({
+      const existing = await prisma.agentApprovalRequest.findUnique({
         where: { id: String(req.params.id) },
+      });
+      if (!existing) {
+        throw new AppError(404, "APPROVAL_NOT_FOUND", "Approval request not found");
+      }
+      if (existing.status !== "PENDING_APPROVAL") {
+        throw new AppError(409, "APPROVAL_ALREADY_DECIDED", `Approval request already ${existing.status}`);
+      }
+      if (decision === "APPROVED" && existing.requestedById === req.user!.id) {
+        throw new AppError(403, "SELF_APPROVAL_FORBIDDEN", "Requesters cannot approve their own sensitive action request");
+      }
+      const updated = await prisma.agentApprovalRequest.update({
+        where: { id: existing.id },
         data: {
           status: decision,
           reviewedBy: req.user!.email,

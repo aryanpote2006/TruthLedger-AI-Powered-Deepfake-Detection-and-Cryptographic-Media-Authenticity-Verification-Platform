@@ -11,8 +11,8 @@ AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 if str(AI_SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(AI_SERVICE_ROOT))
 
-from pipelines.analyzers import analyze_audio_file, analyze_image_file  # noqa: E402
-from pipelines.forensics import (  # noqa: E402
+from pipelines.analyzers import analyze_image_file
+from pipelines.forensics import (
     extract_audio_forensics,
     extract_image_forensics,
     extract_video_forensics,
@@ -85,3 +85,31 @@ def test_original_evidence_bytes_never_modified_during_analysis(tmp_path: Path):
     after_hash = _sha256(img_copy)
     assert res["status"] == "COMPLETED"
     assert before_hash == after_hash
+
+
+def test_forensics_detects_exif_dimension_mismatch_and_oversized_guard(tmp_path: Path, monkeypatch):
+    # Test EXIF recorded dimensions != actual raster dimensions
+    p = tmp_path / "cropped_with_stale_exif.jpg"
+    arr = np.random.default_rng(99).integers(30, 220, size=(120, 160, 3), dtype=np.uint8)
+    img = Image.fromarray(arr)
+    exif = img.getexif()
+    exif[0xA002] = 4000  # ExifImageWidth
+    exif[0xA003] = 3000  # ExifImageLength
+    # Write EXIF via sub-IFD ExifOffset (0x8769)
+    sub_ifd = exif.get_ifd(0x8769)
+    sub_ifd[0xA002] = 4000
+    sub_ifd[0xA003] = 3000
+    img.save(p, format="JPEG", exif=exif)
+
+    sig = inspect_magic_bytes(p, ".jpg")
+    forensics = extract_image_forensics(p, sig)
+    assert forensics["valid"] is True
+    assert forensics["sha256"]
+    codes = [o["code"] for o in forensics["observations"]]
+    assert "EXIF_DIMENSION_MISMATCH" in codes
+
+    # Test oversized pixel ceiling guard
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10_000)
+    res_bomb = analyze_image_file(p, ".jpg")
+    assert res_bomb["status"] == "FAILED"
+    assert res_bomb["error_code"] == "OVERSIZED_IMAGE_DIMENSIONS"

@@ -10,9 +10,12 @@ declare global {
   }
 }
 
+const SAFE_CORRELATION_ID = /^[a-zA-Z0-9._-]{4,64}$/;
+
 export function correlationMiddleware(req: Request, res: Response, next: NextFunction): void {
   const incoming = req.header("X-Correlation-ID");
-  const correlationId = incoming && incoming.length <= 128 ? incoming : crypto.randomUUID();
+  const correlationId =
+    incoming && SAFE_CORRELATION_ID.test(incoming) ? incoming : crypto.randomUUID();
   req.correlationId = correlationId;
   res.setHeader("X-Correlation-ID", correlationId);
 

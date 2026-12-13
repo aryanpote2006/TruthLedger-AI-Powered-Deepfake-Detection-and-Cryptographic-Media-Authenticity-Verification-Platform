@@ -11,9 +11,7 @@ os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
 import faiss
 import numpy as np
-
 from app.config import ROOT_DIR, get_rag_settings
-
 
 APPROVED_ROOT_DOCS = (
     "README.md",
@@ -35,14 +33,34 @@ class EmbeddingEngine:
     def __init__(self) -> None:
         self._model = None
 
+    def _resolve_local_snapshot(self, model_id: str, hf_home: str) -> Path | None:
+        safe_id = f"models--{model_id.replace('/', '--')}"
+        model_root = Path(hf_home) / "hub" / safe_id
+        snapshots_dir = model_root / "snapshots"
+        ref_main = model_root / "refs" / "main"
+        if ref_main.exists():
+            rev = ref_main.read_text(encoding="utf-8", errors="ignore").strip()
+            if rev and (snapshots_dir / rev).is_dir():
+                return snapshots_dir / rev
+        if not snapshots_dir.exists():
+            return None
+        candidates = sorted(p for p in snapshots_dir.iterdir() if p.is_dir())
+        return candidates[-1] if candidates else None
+
     def _get_model(self):
         if self._model is None:
             settings = get_rag_settings()
             os.environ["HF_HOME"] = settings.hf_home
             from sentence_transformers import SentenceTransformer
 
-            # Keep RAG embeddings on CPU to reserve 6 GB GPU VRAM for deepfake models
-            self._model = SentenceTransformer(settings.rag_embedding_model, device="cpu")
+            # Keep RAG embeddings on CPU to reserve 6 GB GPU VRAM for deepfake models.
+            # Prefer cached local snapshot path with offline mode to avoid slow Hub checks.
+            local_snap = self._resolve_local_snapshot(settings.rag_embedding_model, settings.hf_home)
+            if local_snap is not None:
+                os.environ.setdefault("HF_HUB_OFFLINE", "1")
+                self._model = SentenceTransformer(str(local_snap), device="cpu", local_files_only=True)
+            else:
+                self._model = SentenceTransformer(settings.rag_embedding_model, device="cpu")
         return self._model
 
     def encode(self, texts: list[str]) -> np.ndarray:

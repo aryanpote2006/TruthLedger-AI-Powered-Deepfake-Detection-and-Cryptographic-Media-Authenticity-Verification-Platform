@@ -10,7 +10,11 @@
     "build:backend": "npm --prefix backend run build",
     "build:frontend": "npm --prefix frontend run build",
     "build:blockchain": "npm --prefix blockchain run compile",
+    "build:mcp": "npm --prefix mcp-server run build",
+    "typecheck:backend": "npm --prefix backend run typecheck",
+    "typecheck:frontend": "npm --prefix frontend run typecheck",
     "test:backend": "npm --prefix backend test",
+    "test:frontend": "npm --prefix frontend test",
     "test:blockchain": "npm --prefix blockchain test",
     "test:mcp": "npm --prefix mcp-server test"
   }

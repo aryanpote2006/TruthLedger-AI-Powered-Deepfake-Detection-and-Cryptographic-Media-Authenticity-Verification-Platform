@@ -15,10 +15,16 @@ RAG_APP_ROOT = Path(__file__).resolve().parents[1]
 if str(RAG_APP_ROOT) not in sys.path:
     sys.path.insert(0, str(RAG_APP_ROOT))
 
-from app.config import get_rag_settings  # noqa: E402
-from app.ingest import embedding_engine, ingest_documents  # noqa: E402
+from app.config import get_rag_settings
+from app.ingest import embedding_engine, ingest_documents
 
-app = FastAPI(title="TruthLedger RAG Knowledge Assistant", version="1.0.0")
+app = FastAPI(
+    title="TruthLedger RAG Knowledge Assistant",
+    version="1.0.0",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
 
 PROBABILISTIC_DISCLAIMER = (
     "Note: AI manipulation detection in TruthLedger is probabilistic and provides analytical "
@@ -28,8 +34,10 @@ PROBABILISTIC_DISCLAIMER = (
 
 def verify_internal_key(x_internal_api_key: str | None = Header(default=None)) -> None:
     settings = get_rag_settings()
-    if not x_internal_api_key or not hmac.compare_digest(
-        x_internal_api_key, settings.internal_rag_api_key
+    if (
+        not settings.internal_rag_api_key
+        or not x_internal_api_key
+        or not hmac.compare_digest(x_internal_api_key, settings.internal_rag_api_key)
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -69,8 +77,8 @@ def _check_ollama_status() -> dict[str, Any]:
                 "configured_model": settings.ollama_model,
             }
         return {"available": False, "reason": f"HTTP {r.status_code}"}
-    except Exception as exc:
-        return {"available": False, "reason": str(exc)}
+    except (httpx.HTTPError, ValueError, KeyError):
+        return {"available": False, "reason": "Ollama LLM service unavailable"}
 
 
 def query_rag_store(
@@ -109,7 +117,7 @@ def query_rag_store(
         if idx < 0 or idx >= len(chunks):
             continue
         chunk = chunks[idx]
-        if role_upper not in chunk.get("allowed_roles", ["USER", "ADMIN"]):
+        if role_upper not in chunk.get("allowed_roles", []):
             continue
         if float(score) < settings.min_similarity_score:
             continue
@@ -163,7 +171,7 @@ def query_rag_store(
             if resp.status_code == 200 and resp.json().get("response"):
                 answer_text = resp.json()["response"].strip()
                 generation_mode = f"ollama:{settings.ollama_model}"
-        except Exception:
+        except (httpx.HTTPError, ValueError, KeyError):
             answer_text = None
 
     if not answer_text:

@@ -2,6 +2,10 @@
 .env
 .env.local
 .env.*.local
+.env.production
+.env.*.production
+!.env.example
+!.env.production.example
 *.pem
 *.key
 
